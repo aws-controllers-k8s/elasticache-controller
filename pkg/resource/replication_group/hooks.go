@@ -1299,6 +1299,7 @@ func (rm *resourceManager) updateSpecFields(
 		setEngineVersion(latestCacheCluster, resource)
 		setMaintenanceWindow(latestCacheCluster, resource)
 		setCacheParameterGroup(latestCacheCluster, resource)
+		setSecurityGroupIDs(latestCacheCluster, resource)
 	}
 }
 
@@ -1379,6 +1380,29 @@ func setEngineVersion(
 	if ko.Spec.EngineVersion != nil && latestCacheCluster.EngineVersion != nil {
 		*ko.Spec.EngineVersion = *latestCacheCluster.EngineVersion
 	}
+}
+
+// setSecurityGroupIDs reports the security groups of the member cache cluster
+// when the spec lists any. DescribeReplicationGroups does not return them, so
+// without this the observed spec keeps the desired list and a change to it
+// alone never produces a delta.
+func setSecurityGroupIDs(
+	latestCacheCluster *svcsdktypes.CacheCluster,
+	resource *resource,
+) {
+	ko := resource.ko
+	if ko.Spec.SecurityGroupIDs == nil {
+		return
+	}
+	ids := make([]*string, 0, len(latestCacheCluster.SecurityGroups))
+	for _, sg := range latestCacheCluster.SecurityGroups {
+		if sg.SecurityGroupId == nil {
+			continue
+		}
+		id := *sg.SecurityGroupId
+		ids = append(ids, &id)
+	}
+	ko.Spec.SecurityGroupIDs = ids
 }
 
 // update maintenance window (if non-nil in API response) regardless of whether it was specified in desired

@@ -507,3 +507,56 @@ func TestSetAnnotationsFieldsDropsLegacyLogDeliveryAnnotation(t *testing.T) {
 		t.Errorf("cache node type annotation = %q", ko.ObjectMeta.Annotations[AnnotationLastRequestedCNT])
 	}
 }
+
+// DescribeReplicationGroups does not return the security groups, so the read
+// path takes them from a member cache cluster; otherwise a change to
+// spec.securityGroupIDs alone never shows up in the delta.
+func TestUpdateSpecFieldsSecurityGroupIDs(t *testing.T) {
+	newResource := func(sgs []*string) *resource {
+		return &resource{ko: &svcapitypes.ReplicationGroup{
+			Spec: svcapitypes.ReplicationGroupSpec{SecurityGroupIDs: sgs},
+			Status: svcapitypes.ReplicationGroupStatus{
+				NodeGroups: []*svcapitypes.NodeGroup{{
+					NodeGroupID:      aws.String("0001"),
+					NodeGroupMembers: []*svcapitypes.NodeGroupMember{{CacheClusterID: aws.String("rg-001")}},
+				}},
+			},
+		}}
+	}
+	tests := []struct {
+		name          string
+		desired       []*string
+		wantObserved  []*string
+		wantDifferent bool
+	}{
+		{"a group added to the spec", aws.StringSlice([]string{"sg-a", "sg-b"}), aws.StringSlice([]string{"sg-a"}), true},
+		{"the same groups in another order", aws.StringSlice([]string{"sg-a"}), aws.StringSlice([]string{"sg-a"}), false},
+		{"no groups in the spec stays no opinion", nil, nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rm := &resourceManager{
+				metrics: ackmetrics.NewMetrics("elasticache"),
+				sdkapi: stubSDKClient(map[string]interface{}{}, func(op string) interface{} {
+					if op != "DescribeCacheClusters" {
+						t.Fatalf("unexpected call to %s", op)
+					}
+					return &svcsdk.DescribeCacheClustersOutput{CacheClusters: []svcsdktypes.CacheCluster{{
+						CacheClusterId: aws.String("rg-001"),
+						SecurityGroups: []svcsdktypes.SecurityGroupMembership{{SecurityGroupId: aws.String("sg-a"), Status: aws.String("active")}},
+					}}}
+				}),
+			}
+			desired := newResource(tt.desired)
+			latest := newResource(tt.desired)
+			rm.updateSpecFields(context.TODO(), svcsdktypes.ReplicationGroup{}, latest)
+
+			if !reflect.DeepEqual(latest.ko.Spec.SecurityGroupIDs, tt.wantObserved) {
+				t.Errorf("observed SecurityGroupIDs = %v, want %v", aws.ToStringSlice(latest.ko.Spec.SecurityGroupIDs), aws.ToStringSlice(tt.wantObserved))
+			}
+			if got := newResourceDelta(desired, latest).DifferentAt("Spec.SecurityGroupIDs"); got != tt.wantDifferent {
+				t.Errorf("DifferentAt(Spec.SecurityGroupIDs) = %v, want %v", got, tt.wantDifferent)
+			}
+		})
+	}
+}
