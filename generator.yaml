@@ -220,8 +220,12 @@ resources:
         # Create-only: ModifyReplicationGroup has no such member. The CEL rule
         # (self == oldSelf) only runs when an old value exists, so adding or clearing
         # the field on an existing CR passes admission and has no effect in AWS.
-        # Membership is reported in status.globalReplicationGroupInfo.
+        # Membership is reported in status.globalReplicationGroupInfo. A secondary's
+        # ID is also read back into this field, which reaches the CR only on adoption.
+        # Edits to the member-owned fields (see hooks.go) are ignored on a secondary.
         is_immutable: true
+        compare: # read back only for a secondary; a nil-vs-value difference must not trigger an update
+          is_ignored: true
       Durability:
         late_initialize:
               skip_incomplete_check: {}

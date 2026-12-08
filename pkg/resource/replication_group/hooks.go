@@ -22,6 +22,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	svcsdk "github.com/aws/aws-sdk-go-v2/service/elasticache"
@@ -1292,6 +1293,7 @@ func (rm *resourceManager) updateSpecFields(
 	// populate relevant ko.Spec fields with observed state of respRG.NodeGroups
 	setReplicasPerNodeGroup(respRG, resource)
 	setNodeGroupConfiguration(respRG, resource)
+	setGlobalReplicationGroupID(respRG, resource)
 
 	// updating some Spec fields requires a DescribeCacheClusters call
 	latestCacheCluster, err := rm.describeCacheCluster(ctx, resource)
@@ -1459,6 +1461,12 @@ func modifyDelta(
 
 	if updateRequired, current := primaryClusterIDRequiresUpdate(desired, latest); updateRequired {
 		delta.Add("Spec.PrimaryClusterID", desired.ko.Spec.PrimaryClusterID, *current)
+	}
+
+	if isGlobalDatastoreSecondary(desired, latest) {
+		for _, path := range globalDatastoreMemberFieldPaths {
+			common.RemoveFromDelta(delta, path)
+		}
 	}
 }
 
@@ -1634,28 +1642,59 @@ func (rm *resourceManager) updateUserGroupIDsPayload(
 	}
 }
 
-// stripGlobalDatastoreMemberFields removes the members that ModifyReplicationGroup
-// rejects on a Global Datastore member, even with unchanged values, from the
-// update payload. It applies only to a group created with
-// Spec.GlobalReplicationGroupID, and only to a member the user has not edited,
-// so a deliberate change still reaches AWS and surfaces AWS's own error.
+// globalDatastoreMemberFieldPaths are the Spec fields that the Global Datastore
+// controls on a secondary replication group, so ModifyReplicationGroup rejects
+// them. Edits to them are ignored while the group is a secondary.
+var globalDatastoreMemberFieldPaths = []string{
+	"Spec.AutoMinorVersionUpgrade",
+	"Spec.AutomaticFailoverEnabled",
+	"Spec.CacheNodeType",
+	"Spec.CacheParameterGroupName",
+	"Spec.Engine",
+	"Spec.EngineVersion",
+}
+
+// isGlobalDatastoreSecondary reports whether the group was created as a secondary
+// (Spec.GlobalReplicationGroupID set) or AWS reports it as one. latest may be nil.
+func isGlobalDatastoreSecondary(desired, latest *resource) bool {
+	if desired != nil && desired.ko.Spec.GlobalReplicationGroupID != nil {
+		return true
+	}
+	if latest == nil {
+		return false
+	}
+	info := latest.ko.Status.GlobalReplicationGroupInfo
+	return info != nil && info.GlobalReplicationGroupMemberRole != nil &&
+		strings.EqualFold(*info.GlobalReplicationGroupMemberRole, "secondary")
+}
+
+// stripGlobalDatastoreMemberFields removes from the update payload the members
+// that the Global Datastore owns on a secondary, whether or not they differ.
 func stripGlobalDatastoreMemberFields(
 	input *svcsdk.ModifyReplicationGroupInput,
 	desired *resource,
-	delta *ackcompare.Delta,
+	latest *resource,
 ) {
-	if desired.ko.Spec.GlobalReplicationGroupID == nil {
+	if !isGlobalDatastoreSecondary(desired, latest) {
 		return
 	}
-	if !delta.DifferentAt("Spec.AutoMinorVersionUpgrade") {
-		input.AutoMinorVersionUpgrade = nil
+	input.AutoMinorVersionUpgrade = nil
+	input.AutomaticFailoverEnabled = nil
+	input.CacheNodeType = nil
+	input.CacheParameterGroupName = nil
+	input.Engine = nil
+}
+
+// setGlobalReplicationGroupID fills Spec.GlobalReplicationGroupID from the
+// observed membership when the group is a secondary. It never overwrites a user value.
+func setGlobalReplicationGroupID(respRG svcsdktypes.ReplicationGroup, resource *resource) {
+	info := respRG.GlobalReplicationGroupInfo
+	if resource.ko.Spec.GlobalReplicationGroupID != nil || info == nil ||
+		info.GlobalReplicationGroupId == nil || info.GlobalReplicationGroupMemberRole == nil ||
+		!strings.EqualFold(*info.GlobalReplicationGroupMemberRole, "secondary") {
+		return
 	}
-	if !delta.DifferentAt("Spec.CacheNodeType") {
-		input.CacheNodeType = nil
-	}
-	if !delta.DifferentAt("Spec.CacheParameterGroupName") {
-		input.CacheParameterGroupName = nil
-	}
+	resource.ko.Spec.GlobalReplicationGroupID = aws.String(*info.GlobalReplicationGroupId)
 }
 
 // primaryClusterIDRequiresUpdate retrieves the current primary cluster ID and determines whether
