@@ -22,6 +22,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	svcsdk "github.com/aws/aws-sdk-go-v2/service/elasticache"
@@ -580,7 +581,7 @@ func (rm *resourceManager) customModifyReplicationGroup(
 	// 3. updateReplicaCount() is invoked Before updateShardConfiguration()
 	//		because both accept availability zones, however the number of
 	//		values depend on replica count.
-	if disableFailoverFirst(desired, latest) {
+	if disableFailoverFirst(desired, latest) && delta.DifferentAt("Spec.AutomaticFailoverEnabled") {
 		return rm.modifyReplicationGroup(ctx, desired, latest, delta)
 	}
 	if desired.ko.Spec.MultiAZEnabled != nil && *desired.ko.Spec.MultiAZEnabled == false {
@@ -1338,6 +1339,7 @@ func (rm *resourceManager) updateSpecFields(
 	// populate relevant ko.Spec fields with observed state of respRG.NodeGroups
 	setReplicasPerNodeGroup(respRG, resource)
 	setNodeGroupConfiguration(respRG, resource)
+	setGlobalReplicationGroupID(respRG, resource)
 
 	// updating some Spec fields requires a DescribeCacheClusters call
 	latestCacheCluster, err := rm.describeCacheCluster(ctx, resource)
@@ -1507,8 +1509,13 @@ func modifyDelta(
 		delta.Add("Spec.PrimaryClusterID", desired.ko.Spec.PrimaryClusterID, *current)
 	}
 
-	// Last, so it also drops the differences added above.
+	// Last, so they also drop the differences added above.
 	dropDatastoreOwnedDifferences(delta, desired, latest)
+	if isGlobalDatastoreSecondary(desired, latest) {
+		for _, path := range globalDatastoreMemberFieldPaths {
+			common.RemoveFromDelta(delta, path)
+		}
+	}
 }
 
 // logDeliveryRequiresUpdate returns true if a desired log delivery request is
@@ -1681,6 +1688,61 @@ func (rm *resourceManager) updateUserGroupIDsPayload(
 	if len(toRemove) > 0 {
 		input.UserGroupIdsToRemove = toRemove
 	}
+}
+
+// globalDatastoreMemberFieldPaths are the Spec fields that the Global Datastore
+// controls on a secondary replication group, so ModifyReplicationGroup rejects
+// them. Edits to them are ignored while the group is a secondary.
+var globalDatastoreMemberFieldPaths = []string{
+	"Spec.AutoMinorVersionUpgrade",
+	"Spec.AutomaticFailoverEnabled",
+	"Spec.CacheNodeType",
+	"Spec.CacheParameterGroupName",
+	"Spec.Engine",
+	"Spec.EngineVersion",
+}
+
+// isGlobalDatastoreSecondary reports whether the group was created as a secondary
+// (Spec.GlobalReplicationGroupID set) or AWS reports it as one. latest may be nil.
+func isGlobalDatastoreSecondary(desired, latest *resource) bool {
+	if desired != nil && desired.ko.Spec.GlobalReplicationGroupID != nil {
+		return true
+	}
+	if latest == nil {
+		return false
+	}
+	info := latest.ko.Status.GlobalReplicationGroupInfo
+	return info != nil && info.GlobalReplicationGroupMemberRole != nil &&
+		strings.EqualFold(*info.GlobalReplicationGroupMemberRole, "secondary")
+}
+
+// stripGlobalDatastoreMemberFields removes from the update payload the members
+// that the Global Datastore owns on a secondary, whether or not they differ.
+func stripGlobalDatastoreMemberFields(
+	input *svcsdk.ModifyReplicationGroupInput,
+	desired *resource,
+	latest *resource,
+) {
+	if !isGlobalDatastoreSecondary(desired, latest) {
+		return
+	}
+	input.AutoMinorVersionUpgrade = nil
+	input.AutomaticFailoverEnabled = nil
+	input.CacheNodeType = nil
+	input.CacheParameterGroupName = nil
+	input.Engine = nil
+}
+
+// setGlobalReplicationGroupID fills Spec.GlobalReplicationGroupID from the
+// observed membership when the group is a secondary. It never overwrites a user value.
+func setGlobalReplicationGroupID(respRG svcsdktypes.ReplicationGroup, resource *resource) {
+	info := respRG.GlobalReplicationGroupInfo
+	if resource.ko.Spec.GlobalReplicationGroupID != nil || info == nil ||
+		info.GlobalReplicationGroupId == nil || info.GlobalReplicationGroupMemberRole == nil ||
+		!strings.EqualFold(*info.GlobalReplicationGroupMemberRole, "secondary") {
+		return
+	}
+	resource.ko.Spec.GlobalReplicationGroupID = aws.String(*info.GlobalReplicationGroupId)
 }
 
 // primaryClusterIDRequiresUpdate retrieves the current primary cluster ID and determines whether
