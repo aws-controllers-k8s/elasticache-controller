@@ -39,7 +39,10 @@ import (
 // that field is handled separately. PrimaryClusterID is here because its
 // difference comes from comparing the declared node with the current primary
 // node, so a failover inside the group produces one without any edit.
+// AutoMinorVersionUpgrade has no GlobalReplicationGroup API either, but AWS
+// changes it when a group joins, so a difference on it is not a user edit.
 var datastoreManagedSpecPaths = []string{
+	"Spec.AutoMinorVersionUpgrade",
 	"Spec.CacheNodeType",
 	"Spec.CacheParameterGroupName",
 	"Spec.Engine",
@@ -54,7 +57,6 @@ var datastoreManagedSpecPaths = []string{
 // sent, so AWS's rejection surfaces on the resource instead of the edit being
 // silently ignored; an unchanged value is never sent.
 var memberLockedSpecPaths = []string{
-	"Spec.AutoMinorVersionUpgrade",
 	"Spec.TransitEncryptionEnabled",
 	"Spec.Durability",
 }
@@ -143,9 +145,7 @@ func stripDatastoreOwnedInput(
 	input.EngineVersion = nil
 	input.AutomaticFailoverEnabled = nil
 	input.PrimaryClusterId = nil
-	if !delta.DifferentAt("Spec.AutoMinorVersionUpgrade") {
-		input.AutoMinorVersionUpgrade = nil
-	}
+	input.AutoMinorVersionUpgrade = nil
 	if !delta.DifferentAt("Spec.TransitEncryptionEnabled") {
 		input.TransitEncryptionEnabled = nil
 		input.TransitEncryptionMode = ""
@@ -241,9 +241,9 @@ func syncDatastoreMemberAdvisory(ko *svcapitypes.ReplicationGroup) {
 	if isGlobalDatastoreMember(r) {
 		msg := fmt.Sprintf("Member of Global Datastore %s: cacheNodeType, "+
 			"cacheParameterGroupName, engine, engineVersion, automaticFailoverEnabled, "+
-			"primaryClusterID and the shard count are managed by the GlobalReplicationGroup, "+
+			"autoMinorVersionUpgrade, primaryClusterID and the shard count are managed by the GlobalReplicationGroup, "+
 			"and their declared values are not applied while the group is a member. "+
-			"autoMinorVersionUpgrade, transitEncryptionEnabled and durability cannot be "+
+			"transitEncryptionEnabled and durability cannot be "+
 			"changed while the group is a member. After it leaves the datastore, updates "+
 			"are refused until the managed fields are set to the values AWS reports.",
 			*ko.Status.GlobalReplicationGroupInfo.GlobalReplicationGroupID)

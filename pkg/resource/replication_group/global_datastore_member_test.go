@@ -108,10 +108,10 @@ func TestStripDatastoreOwnedInput(t *testing.T) {
 		delta.Add(p, nil, nil)
 	}
 	stripDatastoreOwnedInput(in, newMemberTestRG(aws.String("sgaui-grg")), delta)
-	if in.AutoMinorVersionUpgrade == nil || in.TransitEncryptionEnabled == nil || in.Durability == "" {
+	if in.TransitEncryptionEnabled == nil || in.Durability == "" {
 		t.Errorf("changed member-locked fields were stripped: %+v", in)
 	}
-	if in.CacheNodeType != nil || in.PrimaryClusterId != nil {
+	if in.CacheNodeType != nil || in.PrimaryClusterId != nil || in.AutoMinorVersionUpgrade != nil {
 		t.Error("datastore-managed fields were sent")
 	}
 }

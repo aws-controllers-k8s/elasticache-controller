@@ -18,7 +18,9 @@ scaling is the slowest Global Datastore operation by a wide margin -- ElastiCach
 holds the datastore in 'modifying' for the whole slot migration -- so the shard
 count decisions are covered by unit tests over the delta classifier in
 pkg/resource/global_replication_group/hooks_test.go instead of here, keeping this
-suite off the critical path of every elasticache presubmit.
+suite off the critical path of every elasticache presubmit. The cross-Region
+secondary test is the exception: the interaction between the two resources is
+what it exists to cover.
 """
 
 import logging
@@ -27,6 +29,7 @@ from time import sleep
 import boto3
 import pytest
 from acktest import tags as tagutil
+from acktest.aws.identity import get_region
 from acktest.k8s import condition
 from acktest.k8s import resource as k8s
 from acktest.resources import random_suffix_name
@@ -557,3 +560,136 @@ class TestGlobalReplicationGroupModify:
         ), "resource did not return to ACK.ResourceSynced=True after the upgrade"
 
         delete_grg(reference)
+
+
+# A secondary joins in another Region; provisioning there and the join together
+# take longer than a standalone create.
+SECONDARY_JOIN_WAIT_PERIODS = 60
+SECONDARY_JOIN_PERIOD_LENGTH = 30
+
+
+def secondary_region() -> str:
+    return "us-west-2" if get_region() == "us-east-1" else "us-east-1"
+
+
+def describe_rg(client, rg_id: str):
+    try:
+        return client.describe_replication_groups(ReplicationGroupId=rg_id)["ReplicationGroups"][0]
+    except client.exceptions.ReplicationGroupNotFoundFault:
+        return None
+
+
+def wait_rg(client, rg_id: str, predicate, wait_periods: int, period_length: int) -> bool:
+    for i in range(wait_periods):
+        rg = describe_rg(client, rg_id)
+        if rg is not None and predicate(rg):
+            return True
+        logging.debug(f"waiting on ReplicationGroup {rg_id} ({i}/{wait_periods})")
+        sleep(period_length)
+    return False
+
+
+def rg_reference(rg_id: str):
+    return k8s.CustomResourceReference(
+        CRD_GROUP, CRD_VERSION, RESOURCE_PLURAL_RG, rg_id, namespace="default"
+    )
+
+
+def assert_description_edit_applies(reference, client, rg_id: str, description: str):
+    """A non-owned edit on a member reaches AWS without the CR going Terminal."""
+    k8s.patch_custom_resource(reference, {"spec": {"description": description}})
+    assert wait_rg(
+        client, rg_id, lambda rg: rg.get("Description") == description,
+        MODIFY_WAIT_PERIODS, MODIFY_PERIOD_LENGTH,
+    ), f"description edit on member {rg_id} was not applied"
+    assert k8s.wait_on_condition(
+        reference, condition.CONDITION_TYPE_RESOURCE_SYNCED, "True",
+        wait_periods=MODIFY_WAIT_PERIODS, period_length=MODIFY_PERIOD_LENGTH,
+    ), f"member {rg_id} did not return to ACK.ResourceSynced=True after the edit"
+    assert_condition_not_true(reference, condition.CONDITION_TYPE_TERMINAL)
+
+
+@service_marker
+class TestGlobalReplicationGroupSecondary:
+    def test_cross_region_secondary(self, primary_replication_group):
+        """Join an ACK-managed secondary in another Region, edit both members, then
+        delete the datastore, which disassociates and keeps the secondary."""
+        primary_id = primary_replication_group
+        region = secondary_region()
+        ec_secondary = boto3.client("elasticache", region_name=region)
+
+        grg_ref, global_id = create_grg(
+            random_suffix_name("ack-e2e-grg-sec", 20), primary_id, "ACK E2E secondary")
+        primary_amvu_before = describe_rg(ec, primary_id).get("AutoMinorVersionUpgrade")
+
+        secondary_id = random_suffix_name("ack-e2e-grg-sec", 32)
+        secondary_ref = rg_reference(secondary_id)
+        try:
+            _ = k8s.create_custom_resource(secondary_ref, load_elasticache_resource(
+                "replicationgroup_grg_cross_region_secondary",
+                additional_replacements={
+                    "RG_ID": secondary_id, "REGION": region, "GLOBAL_RG_ID": global_id},
+            ))
+            assert k8s.wait_resource_consumed_by_controller(
+                secondary_ref, wait_periods=15, period_length=20) is not None
+
+            # The join: the secondary is available in its Region and the datastore
+            # lists both members.
+            assert wait_rg(
+                ec_secondary, secondary_id, lambda rg: rg["Status"] == "available",
+                SECONDARY_JOIN_WAIT_PERIODS, SECONDARY_JOIN_PERIOD_LENGTH,
+            ), f"secondary {secondary_id} did not become available in {region}"
+            assert wait_global_replication_group_status(
+                global_id, "available", SECONDARY_JOIN_WAIT_PERIODS, SECONDARY_JOIN_PERIOD_LENGTH,
+            ), f"datastore {global_id} did not reach available with the secondary"
+            roles = {m["ReplicationGroupId"]: m["Role"]
+                     for m in get_global_replication_group(global_id)["Members"]}
+            assert roles == {primary_id: "PRIMARY", secondary_id: "SECONDARY"}, roles
+
+            assert k8s.wait_on_condition(
+                secondary_ref, condition.CONDITION_TYPE_RESOURCE_SYNCED, "True",
+                wait_periods=MODIFY_WAIT_PERIODS, period_length=MODIFY_PERIOD_LENGTH,
+            ), "secondary did not reach ACK.ResourceSynced=True after joining"
+            info = k8s.get_resource(secondary_ref)["status"].get("globalReplicationGroupInfo") or {}
+            assert info.get("globalReplicationGroupMemberRole") == "SECONDARY", info
+            advisories = [c for c in k8s.get_resource(secondary_ref)["status"]["conditions"]
+                          if c["type"] == "ACK.Advisory" and c.get("reason") == "GlobalDatastoreMember"]
+            assert advisories, "secondary carries no GlobalDatastoreMember advisory"
+
+            # AWS can change autoMinorVersionUpgrade when a group joins, which is why
+            # members ignore it; record what it does to the primary.
+            logging.info(
+                f"primary autoMinorVersionUpgrade before join={primary_amvu_before}, "
+                f"after={describe_rg(ec, primary_id).get('AutoMinorVersionUpgrade')}"
+            )
+
+            # Neither member goes Terminal on an edit the datastore does not own, even
+            # though AWS has since changed member-owned values behind their specs.
+            assert_description_edit_applies(secondary_ref, ec_secondary, secondary_id, "secondary edited")
+            assert_description_edit_applies(rg_reference(primary_id), ec, primary_id, "primary edited")
+
+            # The datastore CR refreshes its member list on its next reconcile.
+            k8s.patch_custom_resource(grg_ref, {"spec": {"description": "ACK E2E secondary edited"}})
+            assert k8s.wait_on_condition(
+                grg_ref, condition.CONDITION_TYPE_RESOURCE_SYNCED, "True",
+                wait_periods=MODIFY_WAIT_PERIODS, period_length=MODIFY_PERIOD_LENGTH,
+            ), "datastore did not return to ACK.ResourceSynced=True after the edit"
+            members = {m["replicationGroupID"]: m["role"]
+                       for m in k8s.get_resource(grg_ref)["status"].get("members") or []}
+            assert members == {primary_id: "PRIMARY", secondary_id: "SECONDARY"}, members
+
+            # Deleting the datastore disassociates the secondary and keeps it.
+            delete_grg(grg_ref)
+            grg_ref = None
+            assert wait_rg(
+                ec_secondary, secondary_id,
+                lambda rg: rg["Status"] == "available" and not rg.get("GlobalReplicationGroupInfo", {}).get("GlobalReplicationGroupId"),
+                SECONDARY_JOIN_WAIT_PERIODS, SECONDARY_JOIN_PERIOD_LENGTH,
+            ), f"secondary {secondary_id} was not kept as a standalone group"
+        finally:
+            # The datastore goes first: AWS refuses to delete a member.
+            if grg_ref is not None:
+                delete_grg(grg_ref)
+            _, removed = k8s.delete_custom_resource(
+                secondary_ref, wait_periods=DELETE_WAIT_PERIODS, period_length=DELETE_PERIOD_LENGTH)
+            assert removed, f"secondary ReplicationGroup CR for {secondary_id} was not removed"

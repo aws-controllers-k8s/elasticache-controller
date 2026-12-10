@@ -643,18 +643,15 @@ func TestModifyDeltaGlobalDatastoreSecondary(t *testing.T) {
 		})
 	}
 
-	// A primary member drops the fields the datastore manages, but keeps a changed
-	// autoMinorVersionUpgrade so AWS's rejection surfaces (no GRG API changes it).
+	// A primary member drops the same fields: the datastore manages them, and AWS
+	// changes autoMinorVersionUpgrade itself when a group joins.
 	t.Run("observed PRIMARY", func(t *testing.T) {
 		desired, latest := secondaryPair(nil, secondary("PRIMARY"))
 		delta := newResourceDelta(desired, latest)
-		for _, p := range datastoreManagedSpecPaths {
+		for _, p := range memberOwnedPaths {
 			if delta.DifferentAt(p) {
 				t.Errorf("%s still in a primary member's delta", p)
 			}
-		}
-		if !delta.DifferentAt("Spec.AutoMinorVersionUpgrade") {
-			t.Error("a changed autoMinorVersionUpgrade must reach AWS on a primary member")
 		}
 	})
 
