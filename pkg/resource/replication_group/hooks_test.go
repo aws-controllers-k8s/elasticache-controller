@@ -758,6 +758,59 @@ func TestCustomModifyReplicationGroupSecondaryIgnoresCacheNodeType(t *testing.T)
 	}
 }
 
+// A secondary with automaticFailoverEnabled: false has that field dropped from
+// its delta, so it must not defer the replica count change to the Modify call
+// that would send nothing.
+func TestCustomModifyReplicationGroupSecondaryFailoverFalseScalesReplicas(t *testing.T) {
+	newPair := func(grgID *string) (*resource, *resource) {
+		desired, latest := secondaryPair(grgID, nil)
+		if grgID != nil {
+			latest.ko.Status.GlobalReplicationGroupInfo = &svcapitypes.GlobalReplicationGroupInfo{
+				GlobalReplicationGroupID: grgID, GlobalReplicationGroupMemberRole: aws.String("SECONDARY")}
+		}
+		desired.ko.Spec = *latest.ko.Spec.DeepCopy()
+		desired.ko.Spec.AutomaticFailoverEnabled = aws.Bool(false)
+		desired.ko.Spec.EngineVersion, latest.ko.Spec.EngineVersion = nil, nil
+		latest.ko.Spec.ReplicasPerNodeGroup = aws.Int64(1)
+		desired.ko.Spec.ReplicasPerNodeGroup = aws.Int64(2)
+		return desired, latest
+	}
+	run := func(desired, latest *resource) (map[string]interface{}, error) {
+		calls := map[string]interface{}{}
+		rm := &resourceManager{
+			metrics: ackmetrics.NewMetrics("elasticache"),
+			sdkapi: stubSDKClient(calls, func(op string) interface{} {
+				return &svcsdk.IncreaseReplicaCountOutput{ReplicationGroup: &svcsdktypes.ReplicationGroup{
+					ReplicationGroupId: aws.String("rg"), Status: aws.String("modifying")}}
+			}),
+		}
+		_, err := rm.CustomModifyReplicationGroup(context.TODO(), desired, latest, newResourceDelta(desired, latest))
+		return calls, err
+	}
+
+	desired, latest := newPair(aws.String("abcde-grg"))
+	calls, err := run(desired, latest)
+	if err != nil {
+		t.Fatalf("CustomModifyReplicationGroup returned %v", err)
+	}
+	if calls["IncreaseReplicaCount"] == nil {
+		t.Error("secondary: replica count change was not applied")
+	}
+
+	// control: an ordinary group still runs the failover change first
+	desired, latest = newPair(nil)
+	if !newResourceDelta(desired, latest).DifferentAt("Spec.AutomaticFailoverEnabled") {
+		t.Fatal("control: a non-member's failover change must be in the delta")
+	}
+	calls, err = run(desired, latest)
+	if err != nil {
+		t.Fatalf("control: CustomModifyReplicationGroup returned %v", err)
+	}
+	if calls["IncreaseReplicaCount"] != nil {
+		t.Error("control: a non-member must still defer to the failover change before scaling")
+	}
+}
+
 func TestSetGlobalReplicationGroupID(t *testing.T) {
 	info := func(id *string, role *string) *svcsdktypes.GlobalReplicationGroupInfo {
 		return &svcsdktypes.GlobalReplicationGroupInfo{GlobalReplicationGroupId: id, GlobalReplicationGroupMemberRole: role}

@@ -1,5 +1,5 @@
 ack_generate_info:
-  build_date: "2026-12-08T18:09:30Z"
+  build_date: "2026-12-10T18:42:56Z"
   build_hash: 75f0e9ef33de713cf14827d3bf92ee7cacf8992c
   go_version: go1.27.4
   version: v0.68.0-13-g75f0e9e
