@@ -507,3 +507,381 @@ func TestSetAnnotationsFieldsDropsLegacyLogDeliveryAnnotation(t *testing.T) {
 		t.Errorf("cache node type annotation = %q", ko.ObjectMeta.Annotations[AnnotationLastRequestedCNT])
 	}
 }
+
+func TestStripGlobalDatastoreMemberFields(t *testing.T) {
+	newInput := func() *svcsdk.ModifyReplicationGroupInput {
+		return &svcsdk.ModifyReplicationGroupInput{
+			AutoMinorVersionUpgrade:     aws.Bool(true),
+			AutomaticFailoverEnabled:    aws.Bool(true),
+			CacheNodeType:               aws.String("cache.r6g.large"),
+			CacheParameterGroupName:     aws.String("default.redis7"),
+			Engine:                      aws.String("redis"),
+			ReplicationGroupDescription: aws.String("new"),
+		}
+	}
+	stripped := func(in *svcsdk.ModifyReplicationGroupInput) bool {
+		return in.AutoMinorVersionUpgrade == nil && in.AutomaticFailoverEnabled == nil &&
+			in.CacheNodeType == nil && in.CacheParameterGroupName == nil && in.Engine == nil
+	}
+	kept := func(in *svcsdk.ModifyReplicationGroupInput) bool {
+		return in.AutoMinorVersionUpgrade != nil && in.AutomaticFailoverEnabled != nil &&
+			in.CacheNodeType != nil && in.CacheParameterGroupName != nil && in.Engine != nil
+	}
+	rgWith := func(grgID *string, info *svcapitypes.GlobalReplicationGroupInfo) *resource {
+		return &resource{ko: &svcapitypes.ReplicationGroup{
+			Spec:   svcapitypes.ReplicationGroupSpec{GlobalReplicationGroupID: grgID},
+			Status: svcapitypes.ReplicationGroupStatus{GlobalReplicationGroupInfo: info},
+		}}
+	}
+	role := func(r string) *svcapitypes.GlobalReplicationGroupInfo {
+		return &svcapitypes.GlobalReplicationGroupInfo{
+			GlobalReplicationGroupID: aws.String("abcde-grg"), GlobalReplicationGroupMemberRole: aws.String(r)}
+	}
+
+	tests := []struct {
+		name    string
+		desired *resource
+		latest  *resource
+		strip   bool
+	}{
+		{"spec key set", rgWith(aws.String("abcde-grg"), nil), rgWith(nil, nil), true},
+		{"spec key set, nil latest", rgWith(aws.String("abcde-grg"), nil), nil, true},
+		{"observed secondary, upper case", rgWith(nil, nil), rgWith(nil, role("SECONDARY")), true},
+		{"observed secondary, lower case, spec key cleared", rgWith(nil, nil), rgWith(nil, role("secondary")), true},
+		{"observed primary", rgWith(nil, nil), rgWith(nil, role("PRIMARY")), false},
+		{"observed info without role", rgWith(nil, nil), rgWith(nil, &svcapitypes.GlobalReplicationGroupInfo{}), false},
+		{"no membership", rgWith(nil, nil), rgWith(nil, nil), false},
+		{"no membership, nil latest", rgWith(nil, nil), nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := newInput()
+			stripGlobalDatastoreMemberFields(input, tt.desired, tt.latest)
+			if tt.strip && !stripped(input) {
+				t.Errorf("expected the five members stripped, got %+v", input)
+			}
+			if !tt.strip && !kept(input) {
+				t.Errorf("expected all members kept, got %+v", input)
+			}
+			if aws.ToString(input.ReplicationGroupDescription) != "new" {
+				t.Errorf("ReplicationGroupDescription must be kept, got %v", input.ReplicationGroupDescription)
+			}
+		})
+	}
+}
+
+// memberOwnedPaths lists the delta paths a secondary must never report.
+var memberOwnedPaths = []string{
+	"Spec.AutoMinorVersionUpgrade", "Spec.AutomaticFailoverEnabled", "Spec.CacheNodeType",
+	"Spec.CacheParameterGroupName", "Spec.Engine", "Spec.EngineVersion",
+}
+
+// secondaryPair returns desired and latest as they look after AWS changed the
+// member-owned values behind the user's back. mutate edits the desired side only.
+func secondaryPair(grgID *string, info *svcapitypes.GlobalReplicationGroupInfo) (*resource, *resource) {
+	latest := &resource{ko: &svcapitypes.ReplicationGroup{
+		Spec: svcapitypes.ReplicationGroupSpec{
+			ReplicationGroupID:       aws.String("rg"),
+			GlobalReplicationGroupID: grgID,
+			AutoMinorVersionUpgrade:  aws.Bool(false),
+			AutomaticFailoverEnabled: aws.Bool(true),
+			CacheNodeType:            aws.String("cache.r6g.xlarge"),
+			CacheParameterGroupName:  aws.String("global-datastore-xp-s2dxmp"),
+			Engine:                   aws.String("valkey"),
+			Description:              aws.String("old"),
+		},
+		Status: svcapitypes.ReplicationGroupStatus{
+			Status:                     aws.String("available"),
+			AutomaticFailover:          aws.String("enabled"),
+			GlobalReplicationGroupInfo: info,
+			MemberClusters:             []*string{aws.String("rg-001")},
+			NodeGroups: []*svcapitypes.NodeGroup{{
+				NodeGroupID: aws.String("0001"),
+				Status:      aws.String("available"),
+				NodeGroupMembers: []*svcapitypes.NodeGroupMember{
+					{CacheClusterID: aws.String("rg-001")},
+				},
+			}},
+		},
+	}}
+	desired := &resource{ko: latest.ko.DeepCopy()}
+	desired.ko.Spec.AutoMinorVersionUpgrade = aws.Bool(true)
+	desired.ko.Spec.AutomaticFailoverEnabled = aws.Bool(false)
+	desired.ko.Spec.CacheNodeType = aws.String("cache.r6g.large")
+	desired.ko.Spec.CacheParameterGroupName = aws.String("default.redis7.cluster.on")
+	desired.ko.Spec.Engine = aws.String("redis")
+	desired.ko.Spec.EngineVersion = aws.String("7.0")
+	latest.ko.Spec.EngineVersion = aws.String("7.1")
+	return desired, latest
+}
+
+func TestModifyDeltaGlobalDatastoreSecondary(t *testing.T) {
+	secondary := func(r string) *svcapitypes.GlobalReplicationGroupInfo {
+		return &svcapitypes.GlobalReplicationGroupInfo{
+			GlobalReplicationGroupID: aws.String("abcde-grg"), GlobalReplicationGroupMemberRole: aws.String(r)}
+	}
+	tests := []struct {
+		name      string
+		grgID     *string
+		info      *svcapitypes.GlobalReplicationGroupInfo
+		wantClean bool
+	}{
+		{"spec key", aws.String("abcde-grg"), nil, true},
+		{"observed SECONDARY, spec key nil", nil, secondary("SECONDARY"), true},
+		{"observed secondary, spec key nil", nil, secondary("secondary"), true},
+		{"no membership", nil, nil, false},
+		{"observed PRIMARY", nil, secondary("PRIMARY"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			desired, latest := secondaryPair(tt.grgID, tt.info)
+			delta := newResourceDelta(desired, latest)
+			for _, p := range memberOwnedPaths {
+				if got := delta.DifferentAt(p); got == tt.wantClean {
+					t.Errorf("DifferentAt(%s) = %v, want %v", p, got, !tt.wantClean)
+				}
+			}
+		})
+	}
+
+	t.Run("cluster mode disabled, only the parameter group drifted", func(t *testing.T) {
+		desired, latest := secondaryPair(aws.String("abcde-grg"), nil)
+		desired.ko.Spec = *latest.ko.Spec.DeepCopy()
+		desired.ko.Spec.CacheParameterGroupName = aws.String("default.redis7")
+		if newResourceDelta(desired, latest).DifferentAt("Spec") {
+			t.Error("a drifted member-owned value alone must not produce a Spec delta")
+		}
+	})
+
+	t.Run("edited member field is ignored", func(t *testing.T) {
+		desired, latest := secondaryPair(aws.String("abcde-grg"), nil)
+		desired.ko.Spec = *latest.ko.Spec.DeepCopy()
+		desired.ko.Spec.CacheNodeType = aws.String("cache.r6g.2xlarge")
+		if newResourceDelta(desired, latest).DifferentAt("Spec") {
+			t.Error("an edit to a member-owned field must be ignored on a secondary")
+		}
+	})
+
+	t.Run("non-member keeps the delta for an edited field", func(t *testing.T) {
+		desired, latest := secondaryPair(nil, nil)
+		desired.ko.Spec = *latest.ko.Spec.DeepCopy()
+		desired.ko.Spec.CacheNodeType = aws.String("cache.r6g.2xlarge")
+		if !newResourceDelta(desired, latest).DifferentAt("Spec.CacheNodeType") {
+			t.Error("a non-member must still report the CacheNodeType difference")
+		}
+	})
+}
+
+// A description edit on a secondary must reach AWS without the members the
+// Global Datastore owns, even though AWS has changed their values since create.
+func TestSDKUpdateStripsGlobalDatastoreMemberFields(t *testing.T) {
+	desired, latest := secondaryPair(aws.String("abcde-grg"), nil)
+	desired.ko.Spec = *latest.ko.Spec.DeepCopy()
+	desired.ko.Spec.AutoMinorVersionUpgrade = aws.Bool(true) // stale creation-time value
+	desired.ko.Spec.Description = aws.String("new")
+	desired.ko.Spec.EngineVersion = nil
+	latest.ko.Spec.EngineVersion = nil
+
+	delta := newResourceDelta(desired, latest)
+	if !delta.DifferentAt("Spec.Description") {
+		t.Fatal("expected a Spec.Description difference")
+	}
+	for _, p := range memberOwnedPaths {
+		if delta.DifferentAt(p) {
+			t.Fatalf("delta must not report %s", p)
+		}
+	}
+
+	calls := map[string]interface{}{}
+	rm := &resourceManager{
+		metrics: ackmetrics.NewMetrics("elasticache"),
+		sdkapi: stubSDKClient(calls, func(op string) interface{} {
+			if op == "ModifyReplicationGroup" {
+				return &svcsdk.ModifyReplicationGroupOutput{ReplicationGroup: &svcsdktypes.ReplicationGroup{
+					ARN:                aws.String("arn:aws:elasticache:us-west-2:123456789012:replicationgroup:rg"),
+					ReplicationGroupId: aws.String("rg"),
+					Status:             aws.String("modifying"),
+				}}
+			}
+			t.Fatalf("unexpected call to %s", op)
+			return nil
+		}),
+	}
+
+	if _, err := rm.sdkUpdate(context.TODO(), desired, latest, delta); err != nil {
+		t.Fatal(err)
+	}
+	input, ok := calls["ModifyReplicationGroup"].(*svcsdk.ModifyReplicationGroupInput)
+	if !ok {
+		t.Fatalf("ModifyReplicationGroup was not called, calls: %v", calls)
+	}
+	if input.AutoMinorVersionUpgrade != nil || input.AutomaticFailoverEnabled != nil || input.CacheNodeType != nil ||
+		input.CacheParameterGroupName != nil || input.Engine != nil {
+		t.Errorf("expected the five members stripped from the update payload, got %+v", input)
+	}
+	if aws.ToString(input.ReplicationGroupDescription) != "new" {
+		t.Errorf("ReplicationGroupDescription = %v, want new", input.ReplicationGroupDescription)
+	}
+}
+
+// With the delta clean, the asynchronous-rollback guard on CacheNodeType must
+// not turn a member-owned difference into a terminal error.
+func TestCustomModifyReplicationGroupSecondaryIgnoresCacheNodeType(t *testing.T) {
+	desired, latest := secondaryPair(aws.String("abcde-grg"), nil)
+	desired.ko.Spec = *latest.ko.Spec.DeepCopy()
+	desired.ko.Spec.CacheNodeType = aws.String("cache.r6g.2xlarge")
+	desired.ko.Spec.EngineVersion, latest.ko.Spec.EngineVersion = nil, nil
+	// the last requested type equals the desired one, so a delta on it would be terminal
+	desired.ko.ObjectMeta.Annotations = map[string]string{AnnotationLastRequestedCNT: "cache.r6g.2xlarge"}
+	desired.ko.Spec.Description = aws.String("new")
+
+	rm := &resourceManager{
+		metrics: ackmetrics.NewMetrics("elasticache"),
+		sdkapi: stubSDKClient(map[string]interface{}{}, func(op string) interface{} {
+			t.Fatalf("unexpected call to %s", op)
+			return nil
+		}),
+	}
+	out, err := rm.CustomModifyReplicationGroup(context.TODO(), desired, latest, newResourceDelta(desired, latest))
+	if err != nil {
+		t.Fatalf("CustomModifyReplicationGroup returned %v, want no error", err)
+	}
+	if out != nil {
+		t.Errorf("expected no custom update, got %v", out)
+	}
+
+	// control: a non-member with the same edit hits the guard
+	desired.ko.Spec.GlobalReplicationGroupID = nil
+	latest.ko.Spec.GlobalReplicationGroupID = nil
+	if _, err := rm.CustomModifyReplicationGroup(context.TODO(), desired, latest, newResourceDelta(desired, latest)); err == nil {
+		t.Error("control: a non-member must still hit the CacheNodeType guard")
+	}
+}
+
+// A secondary with automaticFailoverEnabled: false has that field dropped from
+// its delta, so it must not defer the replica count change to the Modify call
+// that would send nothing.
+func TestCustomModifyReplicationGroupSecondaryFailoverFalseScalesReplicas(t *testing.T) {
+	newPair := func(grgID *string) (*resource, *resource) {
+		desired, latest := secondaryPair(grgID, nil)
+		if grgID != nil {
+			latest.ko.Status.GlobalReplicationGroupInfo = &svcapitypes.GlobalReplicationGroupInfo{
+				GlobalReplicationGroupID: grgID, GlobalReplicationGroupMemberRole: aws.String("SECONDARY")}
+		}
+		desired.ko.Spec = *latest.ko.Spec.DeepCopy()
+		desired.ko.Spec.AutomaticFailoverEnabled = aws.Bool(false)
+		desired.ko.Spec.EngineVersion, latest.ko.Spec.EngineVersion = nil, nil
+		latest.ko.Spec.ReplicasPerNodeGroup = aws.Int64(1)
+		desired.ko.Spec.ReplicasPerNodeGroup = aws.Int64(2)
+		return desired, latest
+	}
+	run := func(desired, latest *resource) (map[string]interface{}, error) {
+		calls := map[string]interface{}{}
+		rm := &resourceManager{
+			metrics: ackmetrics.NewMetrics("elasticache"),
+			sdkapi: stubSDKClient(calls, func(op string) interface{} {
+				return &svcsdk.IncreaseReplicaCountOutput{ReplicationGroup: &svcsdktypes.ReplicationGroup{
+					ReplicationGroupId: aws.String("rg"), Status: aws.String("modifying")}}
+			}),
+		}
+		_, err := rm.CustomModifyReplicationGroup(context.TODO(), desired, latest, newResourceDelta(desired, latest))
+		return calls, err
+	}
+
+	desired, latest := newPair(aws.String("abcde-grg"))
+	calls, err := run(desired, latest)
+	if err != nil {
+		t.Fatalf("CustomModifyReplicationGroup returned %v", err)
+	}
+	if calls["IncreaseReplicaCount"] == nil {
+		t.Error("secondary: replica count change was not applied")
+	}
+
+	// control: an ordinary group still runs the failover change first
+	desired, latest = newPair(nil)
+	if !newResourceDelta(desired, latest).DifferentAt("Spec.AutomaticFailoverEnabled") {
+		t.Fatal("control: a non-member's failover change must be in the delta")
+	}
+	calls, err = run(desired, latest)
+	if err != nil {
+		t.Fatalf("control: CustomModifyReplicationGroup returned %v", err)
+	}
+	if calls["IncreaseReplicaCount"] != nil {
+		t.Error("control: a non-member must still defer to the failover change before scaling")
+	}
+}
+
+func TestSetGlobalReplicationGroupID(t *testing.T) {
+	info := func(id *string, role *string) *svcsdktypes.GlobalReplicationGroupInfo {
+		return &svcsdktypes.GlobalReplicationGroupInfo{GlobalReplicationGroupId: id, GlobalReplicationGroupMemberRole: role}
+	}
+	tests := []struct {
+		name string
+		spec *string
+		info *svcsdktypes.GlobalReplicationGroupInfo
+		want *string
+	}{
+		{"secondary SECONDARY", nil, info(aws.String("Y"), aws.String("SECONDARY")), aws.String("Y")},
+		{"secondary secondary", nil, info(aws.String("Y"), aws.String("secondary")), aws.String("Y")},
+		{"primary", nil, info(aws.String("Y"), aws.String("PRIMARY")), nil},
+		{"nil info", nil, nil, nil},
+		{"nil id", nil, info(nil, aws.String("SECONDARY")), nil},
+		{"nil role", nil, info(aws.String("Y"), nil), nil},
+		{"user value kept", aws.String("X"), info(aws.String("Y"), aws.String("SECONDARY")), aws.String("X")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &resource{ko: &svcapitypes.ReplicationGroup{}}
+			r.ko.Spec.GlobalReplicationGroupID = tt.spec
+			setGlobalReplicationGroupID(svcsdktypes.ReplicationGroup{GlobalReplicationGroupInfo: tt.info}, r)
+			if aws.ToString(r.ko.Spec.GlobalReplicationGroupID) != aws.ToString(tt.want) ||
+				(r.ko.Spec.GlobalReplicationGroupID == nil) != (tt.want == nil) {
+				t.Errorf("Spec.GlobalReplicationGroupID = %v, want %v", r.ko.Spec.GlobalReplicationGroupID, tt.want)
+			}
+		})
+	}
+}
+
+// Reading a secondary fills Spec.GlobalReplicationGroupID, and that fill must
+// not become a delta against a desired spec that omits the field.
+func TestSDKFindSecondaryFillsGlobalReplicationGroupID(t *testing.T) {
+	rm := &resourceManager{
+		metrics: ackmetrics.NewMetrics("elasticache"),
+		sdkapi: stubSDKClient(map[string]interface{}{}, func(op string) interface{} {
+			switch op {
+			case "DescribeReplicationGroups":
+				return &svcsdk.DescribeReplicationGroupsOutput{ReplicationGroups: []svcsdktypes.ReplicationGroup{{
+					ARN:                aws.String("arn:aws:elasticache:us-west-2:123456789012:replicationgroup:rg"),
+					ReplicationGroupId: aws.String("rg"),
+					Status:             aws.String("available"),
+					GlobalReplicationGroupInfo: &svcsdktypes.GlobalReplicationGroupInfo{
+						GlobalReplicationGroupId:         aws.String("abcde-grg"),
+						GlobalReplicationGroupMemberRole: aws.String("SECONDARY"),
+					},
+				}}}
+			case "ListAllowedNodeTypeModifications":
+				return &svcsdk.ListAllowedNodeTypeModificationsOutput{}
+			case "DescribeEvents":
+				return &svcsdk.DescribeEventsOutput{}
+			case "ListTagsForResource":
+				return &svcsdk.ListTagsForResourceOutput{}
+			}
+			t.Fatalf("unexpected call to %s", op)
+			return nil
+		}),
+	}
+	desired := &resource{ko: &svcapitypes.ReplicationGroup{Spec: svcapitypes.ReplicationGroupSpec{
+		ReplicationGroupID: aws.String("rg"),
+	}}}
+
+	latest, err := rm.sdkFind(context.TODO(), desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := aws.ToString(latest.ko.Spec.GlobalReplicationGroupID); got != "abcde-grg" {
+		t.Errorf("latest Spec.GlobalReplicationGroupID = %q, want abcde-grg", got)
+	}
+	if newResourceDelta(desired, latest).DifferentAt("Spec.GlobalReplicationGroupID") {
+		t.Error("Spec.GlobalReplicationGroupID must be compare-ignored")
+	}
+}
