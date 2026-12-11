@@ -413,61 +413,6 @@ class TestGlobalReplicationGroupLifecycle:
 
 
 @service_marker
-class TestGlobalReplicationGroupInvalidPrimary:
-    def test_invalid_primary_recoverable(self):
-        """A primary that does not exist is retried, not made terminal.
-
-        ReplicationGroupNotFoundFault names a dependency rather than this resource,
-        so it reads as "not created yet" as readily as "wrong": the primary's ID is
-        user-chosen, so a datastore and its primary can legitimately be applied
-        together. The error is therefore recoverable, and the resource must surface
-        it rather than strand itself until its spec changes.
-        """
-        suffix = random_suffix_name("ack-e2e-bad", 20)
-        grg_name = f"grg-bad-{suffix}"
-        grg_resource = load_elasticache_resource(
-            "global_replication_group_basic",
-            additional_replacements={
-                "GRG_NAME": grg_name,
-                "GRG_SUFFIX": suffix,
-                "PRIMARY_RG_ID": "ack-e2e-nonexistent-primary",
-                "DESCRIPTION": "ACK E2E invalid primary",
-            },
-        )
-        reference = k8s.CustomResourceReference(
-            CRD_GROUP, CRD_VERSION, RESOURCE_PLURAL_GRG, grg_name, namespace="default"
-        )
-        _ = k8s.create_custom_resource(reference, grg_resource)
-        assert k8s.wait_resource_consumed_by_controller(
-            reference, wait_periods=10, period_length=15
-        ) is not None
-
-        assert k8s.wait_on_condition(
-            reference, condition.CONDITION_TYPE_RECOVERABLE, "True",
-            wait_periods=12, period_length=10,
-        ), "an absent primary did not surface ACK.Recoverable=True"
-
-        # Check the condition names the missing dependency, so this cannot pass on
-        # any unrelated error. smithy renders a fault as "<code>: <message>".
-        recoverable = k8s.get_resource_condition(
-            reference, condition.CONDITION_TYPE_RECOVERABLE
-        )
-        assert "ReplicationGroupNotFoundFault" in ((recoverable or {}).get("message") or ""), (
-            f"ACK.Recoverable does not name the missing primary: {recoverable}"
-        )
-        assert_condition_not_true(reference, condition.CONDITION_TYPE_TERMINAL)
-        assert_condition_not_true(reference, condition.CONDITION_TYPE_RESOURCE_SYNCED)
-
-        # delete_grg does not fit here: creation never succeeded, so there is no
-        # datastore in AWS to wait on. A resource blocked on a missing dependency
-        # must still be deletable, which is what polling the CR's removal checks.
-        _, removed = k8s.delete_custom_resource(
-            reference, wait_periods=12, period_length=5,
-        )
-        assert removed, f"GlobalReplicationGroup CR {grg_name} was not removed"
-
-
-@service_marker
 class TestGlobalReplicationGroupModify:
     def test_modify_sequence(self, primary_replication_group):
         """Apply each supported modification in turn to one datastore.
@@ -595,6 +540,19 @@ def rg_reference(rg_id: str):
     )
 
 
+def k8s_members(reference) -> dict:
+    status = (k8s.get_resource(reference) or {}).get("status") or {}
+    return {m["replicationGroupID"]: m["role"] for m in status.get("members") or []}
+
+
+def wait_k8s_members(reference, want: dict) -> bool:
+    for _ in range(MODIFY_WAIT_PERIODS):
+        if k8s_members(reference) == want:
+            return True
+        sleep(MODIFY_PERIOD_LENGTH)
+    return False
+
+
 def assert_description_edit_applies(reference, client, rg_id: str, description: str):
     """A non-owned edit on a member reaches AWS without the CR going Terminal."""
     k8s.patch_custom_resource(reference, {"spec": {"description": description}})
@@ -607,6 +565,64 @@ def assert_description_edit_applies(reference, client, rg_id: str, description: 
         wait_periods=MODIFY_WAIT_PERIODS, period_length=MODIFY_PERIOD_LENGTH,
     ), f"member {rg_id} did not return to ACK.ResourceSynced=True after the edit"
     assert_condition_not_true(reference, condition.CONDITION_TYPE_TERMINAL)
+
+
+# Placed here so it lands next to the slow secondary test: under the suite's load
+# scheduling each worker starts with two consecutive tests, and pairing two slow
+# Global Datastore tests runs them back to back on one worker.
+@service_marker
+class TestGlobalReplicationGroupInvalidPrimary:
+    def test_invalid_primary_recoverable(self):
+        """A primary that does not exist is retried, not made terminal.
+
+        ReplicationGroupNotFoundFault names a dependency rather than this resource,
+        so it reads as "not created yet" as readily as "wrong": the primary's ID is
+        user-chosen, so a datastore and its primary can legitimately be applied
+        together. The error is therefore recoverable, and the resource must surface
+        it rather than strand itself until its spec changes.
+        """
+        suffix = random_suffix_name("ack-e2e-bad", 20)
+        grg_name = f"grg-bad-{suffix}"
+        grg_resource = load_elasticache_resource(
+            "global_replication_group_basic",
+            additional_replacements={
+                "GRG_NAME": grg_name,
+                "GRG_SUFFIX": suffix,
+                "PRIMARY_RG_ID": "ack-e2e-nonexistent-primary",
+                "DESCRIPTION": "ACK E2E invalid primary",
+            },
+        )
+        reference = k8s.CustomResourceReference(
+            CRD_GROUP, CRD_VERSION, RESOURCE_PLURAL_GRG, grg_name, namespace="default"
+        )
+        _ = k8s.create_custom_resource(reference, grg_resource)
+        assert k8s.wait_resource_consumed_by_controller(
+            reference, wait_periods=10, period_length=15
+        ) is not None
+
+        assert k8s.wait_on_condition(
+            reference, condition.CONDITION_TYPE_RECOVERABLE, "True",
+            wait_periods=12, period_length=10,
+        ), "an absent primary did not surface ACK.Recoverable=True"
+
+        # Check the condition names the missing dependency, so this cannot pass on
+        # any unrelated error. smithy renders a fault as "<code>: <message>".
+        recoverable = k8s.get_resource_condition(
+            reference, condition.CONDITION_TYPE_RECOVERABLE
+        )
+        assert "ReplicationGroupNotFoundFault" in ((recoverable or {}).get("message") or ""), (
+            f"ACK.Recoverable does not name the missing primary: {recoverable}"
+        )
+        assert_condition_not_true(reference, condition.CONDITION_TYPE_TERMINAL)
+        assert_condition_not_true(reference, condition.CONDITION_TYPE_RESOURCE_SYNCED)
+
+        # delete_grg does not fit here: creation never succeeded, so there is no
+        # datastore in AWS to wait on. A resource blocked on a missing dependency
+        # must still be deletable, which is what polling the CR's removal checks.
+        _, removed = k8s.delete_custom_resource(
+            reference, wait_periods=12, period_length=5,
+        )
+        assert removed, f"GlobalReplicationGroup CR {grg_name} was not removed"
 
 
 @service_marker
@@ -668,15 +684,14 @@ class TestGlobalReplicationGroupSecondary:
             assert_description_edit_applies(secondary_ref, ec_secondary, secondary_id, "secondary edited")
             assert_description_edit_applies(rg_reference(primary_id), ec, primary_id, "primary edited")
 
-            # The datastore CR refreshes its member list on its next reconcile.
+            # The datastore CR refreshes its member list on its next reconcile. It is
+            # already Synced, so poll the members rather than the condition.
             k8s.patch_custom_resource(grg_ref, {"spec": {"description": "ACK E2E secondary edited"}})
-            assert k8s.wait_on_condition(
-                grg_ref, condition.CONDITION_TYPE_RESOURCE_SYNCED, "True",
-                wait_periods=MODIFY_WAIT_PERIODS, period_length=MODIFY_PERIOD_LENGTH,
-            ), "datastore did not return to ACK.ResourceSynced=True after the edit"
-            members = {m["replicationGroupID"]: m["role"]
-                       for m in k8s.get_resource(grg_ref)["status"].get("members") or []}
-            assert members == {primary_id: "PRIMARY", secondary_id: "SECONDARY"}, members
+            want = {primary_id: "PRIMARY", secondary_id: "SECONDARY"}
+            assert wait_k8s_members(grg_ref, want), (
+                f"datastore CR status.members never listed {want}: "
+                f"{k8s_members(grg_ref)}"
+            )
 
             # Deleting the datastore disassociates the secondary and keeps it.
             delete_grg(grg_ref)
