@@ -195,6 +195,24 @@ func syncGlobalDatastoreMembershipAnnotation(
 	}
 }
 
+// leftGlobalDatastore reports whether the annotation records a datastore the
+// group is no longer a member of.
+func leftGlobalDatastore(desired *resource, latest *resource) bool {
+	_, ok := desired.ko.GetAnnotations()[AnnotationGlobalDatastoreMember]
+	return ok && !isGlobalDatastoreMember(latest)
+}
+
+// declaredDifference reports whether delta differs at path on a value the
+// manifest sets; a nil-vs-value difference on an undeclared field is not stale.
+func declaredDifference(delta *ackcompare.Delta, path string) bool {
+	for _, d := range delta.Differences {
+		if d.Path.Contains(path) && !ackcompare.IsNil(d.A) {
+			return true
+		}
+	}
+	return false
+}
+
 // staleAfterLeavingDatastore returns a terminal error when the group has left
 // the Global Datastore named by its annotation and the delta still carries
 // datastore-managed fields. Those values predate the datastore's changes, and
@@ -206,18 +224,23 @@ func staleAfterLeavingDatastore(
 	latest *resource,
 	delta *ackcompare.Delta,
 ) error {
-	id, ok := desired.ko.GetAnnotations()[AnnotationGlobalDatastoreMember]
-	if !ok || isGlobalDatastoreMember(latest) {
+	if !leftGlobalDatastore(desired, latest) {
 		return nil
 	}
+	id := desired.ko.GetAnnotations()[AnnotationGlobalDatastoreMember]
 	stale := []string{}
 	for _, path := range datastoreManagedSpecPaths {
-		if path != "Spec.PrimaryClusterID" && delta.DifferentAt(path) {
+		// AutoMinorVersionUpgrade is changed by AWS at join and harmless to resend.
+		if path == "Spec.PrimaryClusterID" || path == "Spec.AutoMinorVersionUpgrade" {
+			continue
+		}
+		if declaredDifference(delta, path) {
 			stale = append(stale, path)
 		}
 	}
-	if delta.DifferentAt("Spec.NodeGroupConfiguration") &&
-		len(desired.ko.Spec.NodeGroupConfiguration) != len(latest.ko.Status.NodeGroups) {
+	ngc := desired.ko.Spec.NodeGroupConfiguration
+	if ngc != nil && delta.DifferentAt("Spec.NodeGroupConfiguration") &&
+		len(ngc) != len(latest.ko.Status.NodeGroups) {
 		stale = append(stale, "Spec.NodeGroupConfiguration")
 	}
 	if len(stale) == 0 {

@@ -440,3 +440,40 @@ func TestStaleAfterLeavingDatastore_ShardCount(t *testing.T) {
 		t.Errorf("err = %v, want both shard fields named", err)
 	}
 }
+
+func TestStaleAfterLeavingDatastore_IgnoresUndeclaredAndAMVU(t *testing.T) {
+	desired := newMemberTestRG(nil)
+	desired.ko.SetAnnotations(map[string]string{AnnotationGlobalDatastoreMember: "sgaui-grg"})
+	desired.ko.Spec.AutoMinorVersionUpgrade = aws.Bool(true)
+	latest := availableRG(nil, 1)
+
+	delta := ackcompare.NewDelta()
+	delta.Add("Spec.CacheNodeType", desired.ko.Spec.CacheNodeType, aws.String("cache.r6g.xlarge")) // undeclared
+	delta.Add("Spec.AutoMinorVersionUpgrade", desired.ko.Spec.AutoMinorVersionUpgrade, aws.Bool(false))
+	if err := staleAfterLeavingDatastore(desired, latest, delta); err != nil {
+		t.Errorf("undeclared field or AMVU reported as stale: %v", err)
+	}
+}
+
+// A secondary declared through spec.globalReplicationGroupID keeps its managed
+// differences once it has left, so the stale check sees them.
+func TestNewResourceDelta_LeftSecondaryKeepsManagedDifferences(t *testing.T) {
+	desired, latest := memberDeltaFixtures(nil)
+	desired.ko.Spec.GlobalReplicationGroupID = aws.String("sgaui-grg")
+	desired.ko.SetAnnotations(map[string]string{AnnotationGlobalDatastoreMember: "sgaui-grg"})
+
+	delta := newResourceDelta(desired, latest)
+	if !delta.DifferentAt("Spec.EngineVersion") {
+		t.Fatal("EngineVersion difference dropped after the group left")
+	}
+	err := staleAfterLeavingDatastore(desired, latest, delta)
+	if err == nil || !strings.Contains(err.Error(), "Spec.EngineVersion") {
+		t.Errorf("err = %v, want a stale error naming Spec.EngineVersion", err)
+	}
+
+	// Before it joins, the declared secondary still drops them.
+	desired.ko.SetAnnotations(nil)
+	if newResourceDelta(desired, latest).DifferentAt("Spec.EngineVersion") {
+		t.Error("a declared secondary that has not joined must drop EngineVersion")
+	}
+}

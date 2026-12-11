@@ -1511,7 +1511,8 @@ func modifyDelta(
 
 	// Last, so they also drop the differences added above.
 	dropDatastoreOwnedDifferences(delta, desired, latest)
-	if isGlobalDatastoreSecondary(desired, latest) {
+	// Once the group has left, staleAfterLeavingDatastore must see these fields.
+	if isGlobalDatastoreSecondary(desired, latest) && !leftGlobalDatastore(desired, latest) {
 		for _, path := range globalDatastoreMemberFieldPaths {
 			common.RemoveFromDelta(delta, path)
 		}

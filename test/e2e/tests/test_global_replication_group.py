@@ -322,14 +322,13 @@ def delete_grg(reference):
 def primary_replication_group():
     """A ReplicationGroup that satisfies the Global Datastore primary requirements.
 
-    Module scope buys no sharing here and is only a guard against per-test
-    duplication within one worker: the suite runs under pytest-xdist LoadScheduling
-    with more workers than tests, so each test lands in its own process and
-    instantiates this fixture separately. Every test that requests it therefore
-    provisions another two-node cache.r6g.large group, and those provision
-    concurrently with the rest of the elasticache suite. That is why the modify
-    cases below are one test rather than three -- at four copies the contention
-    pushed one group past a 20-minute budget and the suite failed on setup.
+    Module scope shares the group only between tests that land on the same
+    pytest-xdist worker (load scheduling usually starts each worker with two
+    consecutive tests); other workers provision their own two-node
+    cache.r6g.large group, concurrently with the rest of the suite. That is why
+    the modify cases below are one test rather than three -- at four copies the
+    contention pushed one group past a 20-minute budget and the suite failed on
+    setup.
     """
     rg_id = random_suffix_name("ack-e2e-grg-primary", 32)
     rg_resource = load_elasticache_resource(
@@ -567,9 +566,9 @@ def assert_description_edit_applies(reference, client, rg_id: str, description: 
     assert_condition_not_true(reference, condition.CONDITION_TYPE_TERMINAL)
 
 
-# Placed here so it lands next to the slow secondary test: under the suite's load
-# scheduling each worker starts with two consecutive tests, and pairing two slow
-# Global Datastore tests runs them back to back on one worker.
+# Placed right before the slow secondary test so the two are likely to share a
+# worker: with xdist 3.5.0 load scheduling and 8 or more workers, each worker
+# starts with two consecutive tests. Best effort; it depends on the worker count.
 @service_marker
 class TestGlobalReplicationGroupInvalidPrimary:
     def test_invalid_primary_recoverable(self):
@@ -702,9 +701,15 @@ class TestGlobalReplicationGroupSecondary:
                 SECONDARY_JOIN_WAIT_PERIODS, SECONDARY_JOIN_PERIOD_LENGTH,
             ), f"secondary {secondary_id} was not kept as a standalone group"
         finally:
-            # The datastore goes first: AWS refuses to delete a member.
-            if grg_ref is not None:
-                delete_grg(grg_ref)
-            _, removed = k8s.delete_custom_resource(
-                secondary_ref, wait_periods=DELETE_WAIT_PERIODS, period_length=DELETE_PERIOD_LENGTH)
-            assert removed, f"secondary ReplicationGroup CR for {secondary_id} was not removed"
+            # The datastore goes first: AWS refuses to delete a member. Cleanup
+            # failures are logged so they never mask the test's own failure.
+            try:
+                if grg_ref is not None:
+                    delete_grg(grg_ref)
+            except Exception as e:
+                logging.error(f"cleanup: deleting datastore {global_id} failed: {e}")
+            finally:
+                _, removed = k8s.delete_custom_resource(
+                    secondary_ref, wait_periods=DELETE_WAIT_PERIODS, period_length=DELETE_PERIOD_LENGTH)
+                if not removed:
+                    logging.error(f"cleanup: secondary ReplicationGroup CR {secondary_id} was not removed")
