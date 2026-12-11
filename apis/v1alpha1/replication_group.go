@@ -54,14 +54,10 @@ type ReplicationGroupSpec struct {
 	// above, set this parameter to yes to opt-in to the next auto minor version
 	// upgrade campaign. This parameter is disabled for previous versions.
 	//
-	// While the replication group is a Global Datastore member, this field is
-	// managed by the GlobalReplicationGroup and the declared value is not
-	// applied. After the group leaves the datastore, an update fails with
-	// a terminal error naming each such field whose declared value differs
-	// from AWS; set them to the values AWS reports.
-	// Drift on any field can also be ignored with the
-	// services.k8s.aws/ignore-field-drift annotation, which requires the
-	// IgnoreFieldDrift feature gate.
+	// While the replication group is a Global Datastore member, this field
+	// cannot be changed and the declared value is not applied; AWS may change
+	// it when the group joins. After the group leaves, the declared value is
+	// applied again.
 	AutoMinorVersionUpgrade *bool `json:"autoMinorVersionUpgrade,omitempty"`
 	// Specifies whether a read-only replica is automatically promoted to read/write
 	// primary if the existing primary fails.
@@ -472,14 +468,10 @@ type ReplicationGroupStatus struct {
 	// and above, set this parameter to yes if you want to opt-in to the next auto
 	// minor version upgrade campaign. This parameter is disabled for previous versions.
 	//
-	// While the replication group is a Global Datastore member, this field is
-	// managed by the GlobalReplicationGroup and the declared value is not
-	// applied. After the group leaves the datastore, an update fails with
-	// a terminal error naming each such field whose declared value differs
-	// from AWS; set them to the values AWS reports.
-	// Drift on any field can also be ignored with the
-	// services.k8s.aws/ignore-field-drift annotation, which requires the
-	// IgnoreFieldDrift feature gate.
+	// While the replication group is a Global Datastore member, this field
+	// cannot be changed and the declared value is not applied; AWS may change
+	// it when the group joins. After the group leaves, the declared value is
+	// applied again.
 	// +kubebuilder:validation:Optional
 	AutoMinorVersionUpgrade *bool `json:"autoMinorVersionUpgrade,omitempty"`
 	// Indicates the status of automatic failover for this Valkey or Redis OSS replication

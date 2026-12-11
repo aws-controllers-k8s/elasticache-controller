@@ -27,7 +27,12 @@ resources:
       Engine: *datastoreOwned
       EngineVersion: *datastoreOwned
       AutomaticFailoverEnabled: *datastoreOwned
-      AutoMinorVersionUpgrade: *datastoreOwned
+      AutoMinorVersionUpgrade:
+        append: |
+          While the replication group is a Global Datastore member, this field
+          cannot be changed and the declared value is not applied; AWS may change
+          it when the group joins. After the group leaves, the declared value is
+          applied again.
       TransitEncryptionEnabled: &memberLocked
         append: |
           This field cannot be changed while the replication group is a Global

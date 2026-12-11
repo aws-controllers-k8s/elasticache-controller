@@ -461,6 +461,7 @@ func TestNewResourceDelta_LeftSecondaryKeepsManagedDifferences(t *testing.T) {
 	desired, latest := memberDeltaFixtures(nil)
 	desired.ko.Spec.GlobalReplicationGroupID = aws.String("sgaui-grg")
 	desired.ko.SetAnnotations(map[string]string{AnnotationGlobalDatastoreMember: "sgaui-grg"})
+	latest.ko.Status.Status = aws.String("available")
 
 	delta := newResourceDelta(desired, latest)
 	if !delta.DifferentAt("Spec.EngineVersion") {
@@ -471,8 +472,15 @@ func TestNewResourceDelta_LeftSecondaryKeepsManagedDifferences(t *testing.T) {
 		t.Errorf("err = %v, want a stale error naming Spec.EngineVersion", err)
 	}
 
-	// Before it joins, the declared secondary still drops them.
+	// With the annotation gone, an edit still reaches AWS (#252's rule no longer
+	// treats the group as a secondary once AWS reports it as standalone).
 	desired.ko.SetAnnotations(nil)
+	if !newResourceDelta(desired, latest).DifferentAt("Spec.CacheNodeType") {
+		t.Error("a cacheNodeType edit on a group that left must stay in the delta")
+	}
+
+	// Before it joins, the declared secondary still drops them.
+	latest.ko.Status.Status = aws.String("creating")
 	if newResourceDelta(desired, latest).DifferentAt("Spec.EngineVersion") {
 		t.Error("a declared secondary that has not joined must drop EngineVersion")
 	}

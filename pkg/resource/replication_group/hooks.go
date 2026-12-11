@@ -1511,8 +1511,7 @@ func modifyDelta(
 
 	// Last, so they also drop the differences added above.
 	dropDatastoreOwnedDifferences(delta, desired, latest)
-	// Once the group has left, staleAfterLeavingDatastore must see these fields.
-	if isGlobalDatastoreSecondary(desired, latest) && !leftGlobalDatastore(desired, latest) {
+	if isGlobalDatastoreSecondary(desired, latest) {
 		for _, path := range globalDatastoreMemberFieldPaths {
 			common.RemoveFromDelta(delta, path)
 		}
@@ -1706,12 +1705,13 @@ var globalDatastoreMemberFieldPaths = []string{
 // isGlobalDatastoreSecondary reports whether the group was created as a secondary
 // (Spec.GlobalReplicationGroupID set) or AWS reports it as one. latest may be nil.
 func isGlobalDatastoreSecondary(desired, latest *resource) bool {
-	if desired != nil && desired.ko.Spec.GlobalReplicationGroupID != nil {
-		return true
+	if latest == nil || latest.ko.Status.Status == nil || *latest.ko.Status.Status == "creating" {
+		// Not joined yet: only the spec can say the group will be a secondary.
+		// Assumes AWS reports the membership by the time the group leaves "creating".
+		return desired != nil && desired.ko.Spec.GlobalReplicationGroupID != nil
 	}
-	if latest == nil {
-		return false
-	}
+	// Once created, AWS reports membership, so a group that left is standalone
+	// even while spec.globalReplicationGroupID is still set.
 	info := latest.ko.Status.GlobalReplicationGroupInfo
 	return info != nil && info.GlobalReplicationGroupMemberRole != nil &&
 		strings.EqualFold(*info.GlobalReplicationGroupMemberRole, "secondary")
