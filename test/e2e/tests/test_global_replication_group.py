@@ -700,10 +700,6 @@ class TestGlobalReplicationGroupSecondary:
                 lambda rg: rg["Status"] == "available" and not rg.get("GlobalReplicationGroupInfo", {}).get("GlobalReplicationGroupId"),
                 SECONDARY_JOIN_WAIT_PERIODS, SECONDARY_JOIN_PERIOD_LENGTH,
             ), f"secondary {secondary_id} was not kept as a standalone group"
-            # The reference still names the deleted datastore; the kept group must
-            # go on reconciling without the user removing it.
-            assert_description_edit_applies(
-                secondary_ref, ec_secondary, secondary_id, "secondary edited after leaving")
         finally:
             # The datastore goes first: AWS refuses to delete a member. Cleanup
             # failures are logged so they never mask the test's own failure.

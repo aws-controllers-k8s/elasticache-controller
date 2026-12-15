@@ -22,11 +22,7 @@ import (
 	svcsdk "github.com/aws/aws-sdk-go-v2/service/elasticache"
 	svcsdktypes "github.com/aws/aws-sdk-go-v2/service/elasticache/types"
 	"github.com/aws/smithy-go/middleware"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	ackv1alpha1 "github.com/aws-controllers-k8s/runtime/apis/core/v1alpha1"
 	ackmetrics "github.com/aws-controllers-k8s/runtime/pkg/metrics"
 
 	svcapitypes "github.com/aws-controllers-k8s/elasticache-controller/apis/v1alpha1"
@@ -913,46 +909,5 @@ func TestSDKFindSecondaryFillsGlobalReplicationGroupID(t *testing.T) {
 	}
 	if newResourceDelta(desired, latest).DifferentAt("Spec.GlobalReplicationGroupID") {
 		t.Error("Spec.GlobalReplicationGroupID must be compare-ignored")
-	}
-}
-
-// notFoundReader fails every Get, standing in for a deleted GlobalReplicationGroup.
-type notFoundReader struct{ client.Reader }
-
-func (notFoundReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
-	return apierrors.NewNotFound(schema.GroupResource{}, "grg")
-}
-
-func grgRefRG(status *string) *svcapitypes.ReplicationGroup {
-	ko := &svcapitypes.ReplicationGroup{}
-	ko.Spec.GlobalReplicationGroupRef = &ackv1alpha1.AWSResourceReferenceWrapper{
-		From: &ackv1alpha1.AWSResourceReference{Name: aws.String("grg")}}
-	ko.Status.Status = status
-	return ko
-}
-
-func TestResolveReferences_GlobalReplicationGroupRefSkippedAfterCreate(t *testing.T) {
-	ko := grgRefRG(aws.String("available"))
-	_, hasRefs, err := (&resourceManager{}).ResolveReferences(context.TODO(), notFoundReader{}, &resource{ko})
-	if err != nil {
-		t.Fatalf("a deleted datastore blocked a created group: %v", err)
-	}
-	if hasRefs {
-		t.Error("hasReferences = true, want false")
-	}
-	if ko.Spec.GlobalReplicationGroupRef == nil {
-		t.Error("the reference was not restored on the spec")
-	}
-}
-
-func TestResolveReferences_GlobalReplicationGroupRefResolvedBeforeCreate(t *testing.T) {
-	for _, status := range []*string{nil, aws.String("creating")} {
-		ko := grgRefRG(status)
-		if _, _, err := (&resourceManager{}).ResolveReferences(context.TODO(), notFoundReader{}, &resource{ko}); err == nil {
-			t.Errorf("status %v: missing datastore accepted before the group is created", status)
-		}
-		if ko.Spec.GlobalReplicationGroupRef == nil {
-			t.Errorf("status %v: the reference was dropped from the spec", status)
-		}
 	}
 }

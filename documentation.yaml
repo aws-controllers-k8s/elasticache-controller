@@ -51,9 +51,8 @@ resources:
       GlobalReplicationGroupID: &secondaryCreateOnly
         append: |
           Used only to create the replication group as a Global Datastore
-          secondary. The reference is resolved only until the group is past
-          creating; later edits to either field are ignored, and membership is
-          read from status.globalReplicationGroupInfo.
+          secondary; later edits are ignored, and membership is read from
+          status.globalReplicationGroupInfo.
       GlobalReplicationGroupRef: *secondaryCreateOnly
   GlobalReplicationGroup:
     fields:

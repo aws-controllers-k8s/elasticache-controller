@@ -101,10 +101,6 @@ func (rm *resourceManager) ResolveReferences(
 
 	resourceHasReferences := false
 	err := validateReferenceFields(ko)
-	if ref := ko.Spec.GlobalReplicationGroupRef; ref != nil && skipGlobalReplicationGroupRef(ko) {
-		ko.Spec.GlobalReplicationGroupRef = nil
-		defer func() { ko.Spec.GlobalReplicationGroupRef = ref }()
-	}
 	if fieldHasReferences, err := rm.resolveReferenceForCacheParameterGroupName(ctx, apiReader, ko); err != nil {
 		return &resource{ko}, (resourceHasReferences || fieldHasReferences), err
 	} else {
