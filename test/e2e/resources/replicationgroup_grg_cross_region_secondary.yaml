@@ -9,5 +9,7 @@ metadata:
 spec:
   description: global datastore secondary
   replicationGroupID: $RG_ID
-  globalReplicationGroupID: $GLOBAL_RG_ID
+  globalReplicationGroupRef:
+    from:
+      name: $GRG_NAME
   replicasPerNodeGroup: 1

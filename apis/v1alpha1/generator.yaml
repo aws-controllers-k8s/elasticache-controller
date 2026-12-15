@@ -226,6 +226,10 @@ resources:
         is_immutable: true
         compare: # read back only for a secondary; a nil-vs-value difference must not trigger an update
           is_ignored: true
+        # The prefixed ID AWS assigns is only in the datastore's status.
+        references:
+          resource: GlobalReplicationGroup
+          path: Status.GlobalReplicationGroupID
       Durability:
         late_initialize:
               skip_incomplete_check: {}
@@ -238,6 +242,9 @@ resources:
           - method: Update
             ignore: from
     hooks:
+      # The datastore is only a Create input; see skipGlobalReplicationGroupRef.
+      references_pre_resolve:
+        code: "if ref := ko.Spec.GlobalReplicationGroupRef; ref != nil && skipGlobalReplicationGroupRef(ko) { ko.Spec.GlobalReplicationGroupRef = nil; defer func() { ko.Spec.GlobalReplicationGroupRef = ref }() }"
       sdk_read_many_post_set_output:
         template_path: hooks/replication_group/sdk_read_many_post_set_output.go.tpl
       sdk_delete_pre_build_request:

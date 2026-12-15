@@ -231,8 +231,18 @@ type ReplicationGroupSpec struct {
 	// IgnoreFieldDrift feature gate.
 	EngineVersion *string `json:"engineVersion,omitempty"`
 	// The name of the Global datastore
+	//
+	// Used only to create the replication group as a Global Datastore
+	// secondary. The reference is resolved only until the group is past
+	// creating; later edits to either field are ignored, and membership is
+	// read from status.globalReplicationGroupInfo.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="Value is immutable once set"
 	GlobalReplicationGroupID *string `json:"globalReplicationGroupID,omitempty"`
+	// Used only to create the replication group as a Global Datastore
+	// secondary. The reference is resolved only until the group is past
+	// creating; later edits to either field are ignored, and membership is
+	// read from status.globalReplicationGroupInfo.
+	GlobalReplicationGroupRef *ackv1alpha1.AWSResourceReferenceWrapper `json:"globalReplicationGroupRef,omitempty"`
 	// The network type you choose when creating a replication group, either ipv4
 	// | ipv6. IPv6 is supported for workloads using Valkey 7.2 and above, Redis
 	// OSS engine version 6.2 to 7.1 or Memcached engine version 1.6.6 and above

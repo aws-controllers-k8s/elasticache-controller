@@ -321,11 +321,35 @@ spec:
                   IgnoreFieldDrift feature gate.
                 type: string
               globalReplicationGroupID:
-                description: The name of the Global datastore
+                description: |-
+                  The name of the Global datastore
+
+                  Used only to create the replication group as a Global Datastore
+                  secondary. The reference is resolved only until the group is past
+                  creating; later edits to either field are ignored, and membership is
+                  read from status.globalReplicationGroupInfo.
                 type: string
                 x-kubernetes-validations:
                 - message: Value is immutable once set
                   rule: self == oldSelf
+              globalReplicationGroupRef:
+                description: |-
+                  Used only to create the replication group as a Global Datastore
+                  secondary. The reference is resolved only until the group is past
+                  creating; later edits to either field are ignored, and membership is
+                  read from status.globalReplicationGroupInfo.
+                properties:
+                  from:
+                    description: |-
+                      AWSResourceReference provides all the values necessary to reference another
+                      k8s resource for finding the identifier(Id/ARN/Name)
+                    properties:
+                      name:
+                        type: string
+                      namespace:
+                        type: string
+                    type: object
+                type: object
               ipDiscovery:
                 description: |-
                   The network type you choose when creating a replication group, either ipv4

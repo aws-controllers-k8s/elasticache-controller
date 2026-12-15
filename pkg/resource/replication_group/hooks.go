@@ -1702,10 +1702,24 @@ var globalDatastoreMemberFieldPaths = []string{
 	"Spec.EngineVersion",
 }
 
+// pastCreation reports whether AWS has reported the group past "creating", after
+// which membership comes from status.globalReplicationGroupInfo.
+func pastCreation(ko *svcapitypes.ReplicationGroup) bool {
+	return ko.Status.Status != nil && *ko.Status.Status != "creating"
+}
+
+// skipGlobalReplicationGroupRef reports whether the datastore reference no longer
+// needs resolving. The ID is only a Create input and membership is read from AWS
+// once the group is past creating, so a deleted or unsynced GlobalReplicationGroup
+// must not block the group after that. The other references still resolve.
+func skipGlobalReplicationGroupRef(ko *svcapitypes.ReplicationGroup) bool {
+	return pastCreation(ko)
+}
+
 // isGlobalDatastoreSecondary reports whether the group was created as a secondary
 // (Spec.GlobalReplicationGroupID set) or AWS reports it as one. latest may be nil.
 func isGlobalDatastoreSecondary(desired, latest *resource) bool {
-	if latest == nil || latest.ko.Status.Status == nil || *latest.ko.Status.Status == "creating" {
+	if latest == nil || !pastCreation(latest.ko) {
 		// Not joined yet: only the spec can say the group will be a secondary.
 		// Assumes AWS reports the membership by the time the group leaves "creating".
 		return desired != nil && desired.ko.Spec.GlobalReplicationGroupID != nil
