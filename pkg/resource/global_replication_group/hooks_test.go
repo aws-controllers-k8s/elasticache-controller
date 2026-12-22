@@ -603,20 +603,6 @@ func TestModifyNoneReturnsDesired(t *testing.T) {
 	}
 }
 
-func TestResolveReferences_SkippedOnceDatastoreExists(t *testing.T) {
-	// An adopted datastore: no primary declared, but it exists in AWS.
-	ko := &svcapitypes.GlobalReplicationGroup{}
-	ko.Status.GlobalReplicationGroupID = strp("sgaui-grg")
-
-	_, hasRefs, err := (&resourceManager{}).ResolveReferences(context.TODO(), nil, &resource{ko})
-	if err != nil {
-		t.Fatalf("existing datastore failed reference validation: %v", err)
-	}
-	if hasRefs {
-		t.Error("hasReferences = true, want false once the datastore exists")
-	}
-}
-
 func TestResolveReferences_ValidatedBeforeCreate(t *testing.T) {
 	ko := &svcapitypes.GlobalReplicationGroup{}
 	if _, _, err := (&resourceManager{}).ResolveReferences(context.TODO(), nil, &resource{ko}); err == nil {

@@ -33,6 +33,15 @@ import (
 	svcapitypes "github.com/aws-controllers-k8s/elasticache-controller/apis/v1alpha1"
 )
 
+// memberLockedSpecPaths are the fields nothing can change while the group is a
+// member: the GlobalReplicationGroup has no API for them. A change to one is
+// sent, so AWS's rejection surfaces on the resource instead of the edit being
+// silently ignored; an unchanged value is never sent.
+var memberLockedSpecPaths = []string{
+	"Spec.TransitEncryptionEnabled",
+	"Spec.Durability",
+}
+
 func newMemberTestRG(grgID *string) *resource {
 	ko := &svcapitypes.ReplicationGroup{}
 	if grgID != nil {
@@ -87,8 +96,7 @@ func TestStripDatastoreOwnedInput(t *testing.T) {
 	stripDatastoreOwnedInput(in, newMemberTestRG(aws.String("sgaui-grg")), ackcompare.NewDelta())
 	if in.CacheNodeType != nil || in.CacheParameterGroupName != nil || in.Engine != nil || in.EngineVersion != nil ||
 		in.AutomaticFailoverEnabled != nil || in.AutoMinorVersionUpgrade != nil ||
-		in.TransitEncryptionEnabled != nil || in.TransitEncryptionMode != "" ||
-		in.Durability != "" || in.PrimaryClusterId != nil {
+		in.TransitEncryptionMode != "" || in.PrimaryClusterId != nil {
 		t.Errorf("member input still carries datastore-owned fields: %+v", in)
 	}
 	if in.ReplicationGroupDescription == nil {
@@ -99,20 +107,6 @@ func TestStripDatastoreOwnedInput(t *testing.T) {
 	stripDatastoreOwnedInput(in, newMemberTestRG(nil), ackcompare.NewDelta())
 	if in.CacheNodeType == nil || in.AutoMinorVersionUpgrade == nil {
 		t.Error("non-member input was modified")
-	}
-
-	// A changed member-locked field is sent, so AWS's rejection surfaces.
-	in = newInput()
-	delta := ackcompare.NewDelta()
-	for _, p := range memberLockedSpecPaths {
-		delta.Add(p, nil, nil)
-	}
-	stripDatastoreOwnedInput(in, newMemberTestRG(aws.String("sgaui-grg")), delta)
-	if in.TransitEncryptionEnabled == nil || in.Durability == "" {
-		t.Errorf("changed member-locked fields were stripped: %+v", in)
-	}
-	if in.CacheNodeType != nil || in.PrimaryClusterId != nil || in.AutoMinorVersionUpgrade != nil {
-		t.Error("datastore-managed fields were sent")
 	}
 }
 
@@ -295,8 +289,13 @@ func TestDisableFailoverFirst(t *testing.T) {
 			desired.ko.Spec.AutomaticFailoverEnabled = aws.Bool(false)
 			latest := newMemberTestRG(grgID)
 			latest.ko.Status.AutomaticFailover = aws.String("enabled")
-			if got, want := disableFailoverFirst(desired, latest), grgID == nil; got != want {
-				t.Errorf("disableFailoverFirst = %v, want %v", got, want)
+			// The caller also requires the delta, which a member never carries.
+			delta := ackcompare.NewDelta()
+			delta.Add("Spec.AutomaticFailoverEnabled", desired.ko.Spec.AutomaticFailoverEnabled, latest.ko.Status.AutomaticFailover)
+			dropDatastoreOwnedDifferences(delta, desired, latest)
+			got := disableFailoverFirst(desired, latest) && delta.DifferentAt("Spec.AutomaticFailoverEnabled")
+			if want := grgID == nil; got != want {
+				t.Errorf("failover-first = %v, want %v", got, want)
 			}
 		})
 	}
@@ -472,16 +471,10 @@ func TestNewResourceDelta_LeftSecondaryKeepsManagedDifferences(t *testing.T) {
 		t.Errorf("err = %v, want a stale error naming Spec.EngineVersion", err)
 	}
 
-	// With the annotation gone, an edit still reaches AWS (#252's rule no longer
-	// treats the group as a secondary once AWS reports it as standalone).
+	// With the annotation gone, a group AWS reports as standalone keeps a
+	// cacheNodeType edit in the delta.
 	desired.ko.SetAnnotations(nil)
 	if !newResourceDelta(desired, latest).DifferentAt("Spec.CacheNodeType") {
 		t.Error("a cacheNodeType edit on a group that left must stay in the delta")
-	}
-
-	// Before it joins, the declared secondary still drops them.
-	latest.ko.Status.Status = aws.String("creating")
-	if newResourceDelta(desired, latest).DifferentAt("Spec.EngineVersion") {
-		t.Error("a declared secondary that has not joined must drop EngineVersion")
 	}
 }

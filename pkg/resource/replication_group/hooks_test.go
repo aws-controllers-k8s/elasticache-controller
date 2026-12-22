@@ -508,75 +508,6 @@ func TestSetAnnotationsFieldsDropsLegacyLogDeliveryAnnotation(t *testing.T) {
 	}
 }
 
-func TestStripGlobalDatastoreMemberFields(t *testing.T) {
-	newInput := func() *svcsdk.ModifyReplicationGroupInput {
-		return &svcsdk.ModifyReplicationGroupInput{
-			AutoMinorVersionUpgrade:     aws.Bool(true),
-			AutomaticFailoverEnabled:    aws.Bool(true),
-			CacheNodeType:               aws.String("cache.r6g.large"),
-			CacheParameterGroupName:     aws.String("default.redis7"),
-			Engine:                      aws.String("redis"),
-			ReplicationGroupDescription: aws.String("new"),
-		}
-	}
-	stripped := func(in *svcsdk.ModifyReplicationGroupInput) bool {
-		return in.AutoMinorVersionUpgrade == nil && in.AutomaticFailoverEnabled == nil &&
-			in.CacheNodeType == nil && in.CacheParameterGroupName == nil && in.Engine == nil
-	}
-	kept := func(in *svcsdk.ModifyReplicationGroupInput) bool {
-		return in.AutoMinorVersionUpgrade != nil && in.AutomaticFailoverEnabled != nil &&
-			in.CacheNodeType != nil && in.CacheParameterGroupName != nil && in.Engine != nil
-	}
-	rgWith := func(grgID *string, info *svcapitypes.GlobalReplicationGroupInfo) *resource {
-		r := &resource{ko: &svcapitypes.ReplicationGroup{
-			Spec:   svcapitypes.ReplicationGroupSpec{GlobalReplicationGroupID: grgID},
-			Status: svcapitypes.ReplicationGroupStatus{GlobalReplicationGroupInfo: info},
-		}}
-		if info != nil {
-			r.ko.Status.Status = aws.String("available")
-		}
-		return r
-	}
-	standalone := &resource{ko: &svcapitypes.ReplicationGroup{
-		Status: svcapitypes.ReplicationGroupStatus{Status: aws.String("available")}}}
-	role := func(r string) *svcapitypes.GlobalReplicationGroupInfo {
-		return &svcapitypes.GlobalReplicationGroupInfo{
-			GlobalReplicationGroupID: aws.String("abcde-grg"), GlobalReplicationGroupMemberRole: aws.String(r)}
-	}
-
-	tests := []struct {
-		name    string
-		desired *resource
-		latest  *resource
-		strip   bool
-	}{
-		{"spec key set", rgWith(aws.String("abcde-grg"), nil), rgWith(nil, nil), true},
-		{"spec key set, nil latest", rgWith(aws.String("abcde-grg"), nil), nil, true},
-		{"spec key set, left the datastore", rgWith(aws.String("abcde-grg"), nil), standalone, false},
-		{"observed secondary, upper case", rgWith(nil, nil), rgWith(nil, role("SECONDARY")), true},
-		{"observed secondary, lower case, spec key cleared", rgWith(nil, nil), rgWith(nil, role("secondary")), true},
-		{"observed primary", rgWith(nil, nil), rgWith(nil, role("PRIMARY")), false},
-		{"observed info without role", rgWith(nil, nil), rgWith(nil, &svcapitypes.GlobalReplicationGroupInfo{}), false},
-		{"no membership", rgWith(nil, nil), rgWith(nil, nil), false},
-		{"no membership, nil latest", rgWith(nil, nil), nil, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			input := newInput()
-			stripGlobalDatastoreMemberFields(input, tt.desired, tt.latest)
-			if tt.strip && !stripped(input) {
-				t.Errorf("expected the five members stripped, got %+v", input)
-			}
-			if !tt.strip && !kept(input) {
-				t.Errorf("expected all members kept, got %+v", input)
-			}
-			if aws.ToString(input.ReplicationGroupDescription) != "new" {
-				t.Errorf("ReplicationGroupDescription must be kept, got %v", input.ReplicationGroupDescription)
-			}
-		})
-	}
-}
-
 // observedSecondary is the membership AWS reports for a joined secondary.
 func observedSecondary() *svcapitypes.GlobalReplicationGroupInfo {
 	return &svcapitypes.GlobalReplicationGroupInfo{
@@ -700,53 +631,86 @@ func TestModifyDeltaGlobalDatastoreSecondary(t *testing.T) {
 // A description edit on a secondary must reach AWS without the members the
 // Global Datastore owns, even though AWS has changed their values since create.
 func TestSDKUpdateStripsGlobalDatastoreMemberFields(t *testing.T) {
-	desired, latest := secondaryPair(aws.String("abcde-grg"), observedSecondary())
+	// Membership comes from status only: the spec carries no globalReplicationGroupID.
+	desired, latest := secondaryPair(nil, observedSecondary())
 	desired.ko.Spec = *latest.ko.Spec.DeepCopy()
 	desired.ko.Spec.AutoMinorVersionUpgrade = aws.Bool(true) // stale creation-time value
 	desired.ko.Spec.Description = aws.String("new")
-	desired.ko.Spec.EngineVersion = nil
-	latest.ko.Spec.EngineVersion = nil
+	desired.ko.Spec.EngineVersion = aws.String("7.2") // declared; AWS reports another
+	latest.ko.Spec.EngineVersion = aws.String("7.1")
+	// declared and unchanged
+	desired.ko.Spec.TransitEncryptionEnabled = aws.Bool(true)
+	latest.ko.Spec.TransitEncryptionEnabled = aws.Bool(true)
+	desired.ko.Spec.Durability = aws.String("async")
+	latest.ko.Spec.Durability = aws.String("async")
 
-	delta := newResourceDelta(desired, latest)
-	if !delta.DifferentAt("Spec.Description") {
-		t.Fatal("expected a Spec.Description difference")
-	}
-	for _, p := range memberOwnedPaths {
-		if delta.DifferentAt(p) {
-			t.Fatalf("delta must not report %s", p)
-		}
-	}
-
-	calls := map[string]interface{}{}
-	rm := &resourceManager{
-		metrics: ackmetrics.NewMetrics("elasticache"),
-		sdkapi: stubSDKClient(calls, func(op string) interface{} {
-			if op == "ModifyReplicationGroup" {
-				return &svcsdk.ModifyReplicationGroupOutput{ReplicationGroup: &svcsdktypes.ReplicationGroup{
-					ARN:                aws.String("arn:aws:elasticache:us-west-2:123456789012:replicationgroup:rg"),
-					ReplicationGroupId: aws.String("rg"),
-					Status:             aws.String("modifying"),
-				}}
+	modify := func(t *testing.T, desired, latest *resource) *svcsdk.ModifyReplicationGroupInput {
+		t.Helper()
+		delta := newResourceDelta(desired, latest)
+		for _, p := range memberOwnedPaths {
+			if delta.DifferentAt(p) {
+				t.Fatalf("delta must not report %s", p)
 			}
-			t.Fatalf("unexpected call to %s", op)
-			return nil
-		}),
+		}
+		calls := map[string]interface{}{}
+		rm := &resourceManager{
+			metrics: ackmetrics.NewMetrics("elasticache"),
+			sdkapi: stubSDKClient(calls, func(op string) interface{} {
+				if op == "ModifyReplicationGroup" {
+					return &svcsdk.ModifyReplicationGroupOutput{ReplicationGroup: &svcsdktypes.ReplicationGroup{
+						ARN:                aws.String("arn:aws:elasticache:us-west-2:123456789012:replicationgroup:rg"),
+						ReplicationGroupId: aws.String("rg"),
+						Status:             aws.String("modifying"),
+					}}
+				}
+				if op == "DescribeCacheClusters" {
+					return &svcsdk.DescribeCacheClustersOutput{}
+				}
+				t.Fatalf("unexpected call to %s", op)
+				return nil
+			}),
+		}
+		if _, err := rm.sdkUpdate(context.TODO(), desired, latest, delta); err != nil {
+			t.Fatal(err)
+		}
+		input, ok := calls["ModifyReplicationGroup"].(*svcsdk.ModifyReplicationGroupInput)
+		if !ok {
+			t.Fatalf("ModifyReplicationGroup was not called, calls: %v", calls)
+		}
+		return input
 	}
 
-	if _, err := rm.sdkUpdate(context.TODO(), desired, latest, delta); err != nil {
-		t.Fatal(err)
-	}
-	input, ok := calls["ModifyReplicationGroup"].(*svcsdk.ModifyReplicationGroupInput)
-	if !ok {
-		t.Fatalf("ModifyReplicationGroup was not called, calls: %v", calls)
-	}
-	if input.AutoMinorVersionUpgrade != nil || input.AutomaticFailoverEnabled != nil || input.CacheNodeType != nil ||
-		input.CacheParameterGroupName != nil || input.Engine != nil {
-		t.Errorf("expected the five members stripped from the update payload, got %+v", input)
-	}
-	if aws.ToString(input.ReplicationGroupDescription) != "new" {
-		t.Errorf("ReplicationGroupDescription = %v, want new", input.ReplicationGroupDescription)
-	}
+	t.Run("unchanged member-locked fields are not sent", func(t *testing.T) {
+		input := modify(t, desired.DeepCopy().(*resource), latest.DeepCopy().(*resource))
+		if input.AutoMinorVersionUpgrade != nil || input.AutomaticFailoverEnabled != nil || input.CacheNodeType != nil ||
+			input.CacheParameterGroupName != nil || input.Engine != nil || input.EngineVersion != nil {
+			t.Errorf("expected the datastore-owned fields stripped from the update payload, got %+v", input)
+		}
+		if input.TransitEncryptionEnabled != nil || input.Durability != "" {
+			t.Errorf("unchanged TransitEncryptionEnabled/Durability were sent: %+v", input)
+		}
+		if aws.ToString(input.ReplicationGroupDescription) != "new" {
+			t.Errorf("ReplicationGroupDescription = %v, want new", input.ReplicationGroupDescription)
+		}
+	})
+
+	t.Run("changed TransitEncryptionEnabled is sent", func(t *testing.T) {
+		d := desired.DeepCopy().(*resource)
+		d.ko.Spec.TransitEncryptionEnabled = aws.Bool(false)
+		input := modify(t, d, latest.DeepCopy().(*resource))
+		if input.TransitEncryptionEnabled == nil {
+			t.Error("changed TransitEncryptionEnabled was not sent")
+		}
+	})
+
+	t.Run("changed Durability is sent", func(t *testing.T) {
+		d := desired.DeepCopy().(*resource)
+		d.ko.Spec.Durability = aws.String("sync")
+		input := modify(t, d, latest.DeepCopy().(*resource))
+		if input.Durability == "" {
+			t.Error("changed Durability was not sent")
+		}
+	})
 }
 
 // With the delta clean, the asynchronous-rollback guard on CacheNodeType must

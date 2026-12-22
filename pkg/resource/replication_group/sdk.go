@@ -1199,7 +1199,6 @@ func (rm *resourceManager) sdkUpdate(
 		input.Durability = ""
 	}
 	rm.updateUserGroupIDsPayload(input, desired, latest, delta)
-	stripGlobalDatastoreMemberFields(input, desired, latest)
 
 	var resp *svcsdk.ModifyReplicationGroupOutput
 	_ = resp

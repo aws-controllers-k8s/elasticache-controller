@@ -182,16 +182,6 @@ func fillPrimaryReplicationGroupID(ko *svcapitypes.GlobalReplicationGroup) {
 	}
 }
 
-// skipReferenceResolution reports whether the datastore already exists in AWS.
-// The primary replication group is only an input to CreateGlobalReplicationGroup,
-// so once the datastore exists its reference is not resolved again: a failover
-// or a primary ReplicationGroup that is not Synced would otherwise block the
-// datastore, and an adopted datastore with no primary declared would fail
-// reference validation on every reconcile.
-func skipReferenceResolution(ko *svcapitypes.GlobalReplicationGroup) bool {
-	return ko.Status.GlobalReplicationGroupID != nil && *ko.Status.GlobalReplicationGroupID != ""
-}
-
 // getTags retrieves the datastore's tags.
 func (rm *resourceManager) getTags(
 	ctx context.Context,

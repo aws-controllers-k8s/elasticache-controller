@@ -585,9 +585,6 @@ resources:
     hooks:
       delta_post_compare:
         code: "modifyDelta(delta, a, b)"
-      # The primary is only a Create input; see skipReferenceResolution.
-      references_pre_resolve:
-        code: "if skipReferenceResolution(ko) { return \u0026resource{ko}, false, nil }"
     update_operation:
       custom_method_name: customUpdateGlobalReplicationGroup
     delete_operation:

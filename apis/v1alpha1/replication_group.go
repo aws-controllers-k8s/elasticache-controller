@@ -71,10 +71,9 @@ type ReplicationGroupSpec struct {
 	// managed by the GlobalReplicationGroup and the declared value is not
 	// applied. After the group leaves the datastore, an update fails with
 	// a terminal error naming each such field whose declared value differs
-	// from AWS; set them to the values AWS reports.
-	// Drift on any field can also be ignored with the
-	// services.k8s.aws/ignore-field-drift annotation, which requires the
-	// IgnoreFieldDrift feature gate.
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied.
 	AutomaticFailoverEnabled *bool `json:"automaticFailoverEnabled,omitempty"`
 	// The compute and memory capacity of the nodes in the node group (shard).
 	//
@@ -139,10 +138,9 @@ type ReplicationGroupSpec struct {
 	// managed by the GlobalReplicationGroup and the declared value is not
 	// applied. After the group leaves the datastore, an update fails with
 	// a terminal error naming each such field whose declared value differs
-	// from AWS; set them to the values AWS reports.
-	// Drift on any field can also be ignored with the
-	// services.k8s.aws/ignore-field-drift annotation, which requires the
-	// IgnoreFieldDrift feature gate.
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied.
 	CacheNodeType *string `json:"cacheNodeType,omitempty"`
 	// The name of the parameter group to associate with this replication group.
 	// If this argument is omitted, the default cache parameter group for the specified
@@ -162,13 +160,13 @@ type ReplicationGroupSpec struct {
 	// managed by the GlobalReplicationGroup and the declared value is not
 	// applied. After the group leaves the datastore, an update fails with
 	// a terminal error naming each such field whose declared value differs
-	// from AWS; set them to the values AWS reports.
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied.
 	// After leaving, AWS keeps the group on its global-datastore parameter
 	// group, while this field can still hold the value late-initialized at
 	// create even if the manifest never set it; set it to the group AWS
-	// reports. Drift on any field can also be ignored with the
-	// services.k8s.aws/ignore-field-drift annotation, which requires the
-	// IgnoreFieldDrift feature gate.
+	// reports.
 	CacheParameterGroupName *string                                  `json:"cacheParameterGroupName,omitempty"`
 	CacheParameterGroupRef  *ackv1alpha1.AWSResourceReferenceWrapper `json:"cacheParameterGroupRef,omitempty"`
 	// A list of cache security group names to associate with this replication group.
@@ -192,11 +190,6 @@ type ReplicationGroupSpec struct {
 	// cluster mode, and other parameters. The resolved setting is reflected in
 	// the EffectiveDurability property of the replication group. For more information,
 	// see Durability (https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/durability.html).
-	//
-	// This field cannot be changed while the replication group is a Global
-	// Datastore member: the GlobalReplicationGroup has no API for it and AWS
-	// rejects the change on the member. The error is reported on the resource;
-	// revert the field, or change it after the group leaves the datastore.
 	Durability *string `json:"durability,omitempty"`
 	// The name of the cache engine to be used for the clusters in this replication
 	// group. The value must be set to valkey or redis.
@@ -205,10 +198,9 @@ type ReplicationGroupSpec struct {
 	// managed by the GlobalReplicationGroup and the declared value is not
 	// applied. After the group leaves the datastore, an update fails with
 	// a terminal error naming each such field whose declared value differs
-	// from AWS; set them to the values AWS reports.
-	// Drift on any field can also be ignored with the
-	// services.k8s.aws/ignore-field-drift annotation, which requires the
-	// IgnoreFieldDrift feature gate.
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied.
 	Engine *string `json:"engine,omitempty"`
 	// The version number of the cache engine to be used for the clusters in this
 	// replication group. To view the supported cache engine versions, use the DescribeCacheEngineVersions
@@ -225,16 +217,23 @@ type ReplicationGroupSpec struct {
 	// managed by the GlobalReplicationGroup and the declared value is not
 	// applied. After the group leaves the datastore, an update fails with
 	// a terminal error naming each such field whose declared value differs
-	// from AWS; set them to the values AWS reports.
-	// Drift on any field can also be ignored with the
-	// services.k8s.aws/ignore-field-drift annotation, which requires the
-	// IgnoreFieldDrift feature gate.
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied.
 	EngineVersion *string `json:"engineVersion,omitempty"`
 	// The name of the Global datastore
 	//
 	// Used only to create the replication group as a Global Datastore
 	// secondary; later edits are ignored, and membership is read from
 	// status.globalReplicationGroupInfo.
+	// Once the controller observes the group as a member, it records the
+	// datastore in the elasticache.services.k8s.aws/global-replication-group-id
+	// annotation and uses it to detect that the group has left. Until
+	// then, for example for a primary attached through a
+	// GlobalReplicationGroup, you can set it yourself once that
+	// GlobalReplicationGroup's status.members lists the group, to its
+	// status.globalReplicationGroupID. Set earlier, the controller
+	// removes it.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="Value is immutable once set"
 	GlobalReplicationGroupID *string `json:"globalReplicationGroupID,omitempty"`
 	// Used only to create the replication group as a Global Datastore
@@ -294,10 +293,9 @@ type ReplicationGroupSpec struct {
 	// managed by the GlobalReplicationGroup and the declared value is not
 	// applied. After the group leaves the datastore, an update fails with
 	// a terminal error naming each such field whose declared value differs
-	// from AWS; set them to the values AWS reports.
-	// Drift on any field can also be ignored with the
-	// services.k8s.aws/ignore-field-drift annotation, which requires the
-	// IgnoreFieldDrift feature gate.
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied.
 	NumNodeGroups *int64 `json:"numNodeGroups,omitempty"`
 	// The port number on which each member of the replication group accepts connections.
 	Port *int64 `json:"port,omitempty"`
@@ -349,10 +347,9 @@ type ReplicationGroupSpec struct {
 	// managed by the GlobalReplicationGroup and the declared value is not
 	// applied. After the group leaves the datastore, an update fails with
 	// a terminal error naming each such field whose declared value differs
-	// from AWS; set them to the values AWS reports.
-	// Drift on any field can also be ignored with the
-	// services.k8s.aws/ignore-field-drift annotation, which requires the
-	// IgnoreFieldDrift feature gate.
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied.
 	PrimaryClusterID *string `json:"primaryClusterID,omitempty"`
 	// An optional parameter that specifies the number of replica nodes in each
 	// node group (shard). Valid values are 0 to 5.
@@ -425,11 +422,6 @@ type ReplicationGroupSpec struct {
 	//
 	// For HIPAA compliance, you must specify TransitEncryptionEnabled as true,
 	// an AuthToken, and a CacheSubnetGroup.
-	//
-	// This field cannot be changed while the replication group is a Global
-	// Datastore member: the GlobalReplicationGroup has no API for it and AWS
-	// rejects the change on the member. The error is reported on the resource;
-	// revert the field, or change it after the group leaves the datastore.
 	TransitEncryptionEnabled *bool `json:"transitEncryptionEnabled,omitempty"`
 	// The user group to associate with the replication group.
 	UserGroupIDs  []*string                                  `json:"userGroupIDs,omitempty"`

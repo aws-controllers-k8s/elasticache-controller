@@ -29,9 +29,6 @@ import (
 	"github.com/aws-controllers-k8s/elasticache-controller/pkg/common"
 )
 
-// AWS rejects changing any of these fields through ModifyReplicationGroup on a
-// Global Datastore member, primary or secondary, even to the current value.
-
 // datastoreManagedSpecPaths are the fields the GlobalReplicationGroup changes for
 // every member. While the group is a member, differences on them are ignored and
 // the declared values are left in spec. The shard count in
@@ -50,15 +47,6 @@ var datastoreManagedSpecPaths = []string{
 	"Spec.AutomaticFailoverEnabled",
 	"Spec.NumNodeGroups",
 	"Spec.PrimaryClusterID",
-}
-
-// memberLockedSpecPaths are the fields nothing can change while the group is a
-// member: the GlobalReplicationGroup has no API for them. A change to one is
-// sent, so AWS's rejection surfaces on the resource instead of the edit being
-// silently ignored; an unchanged value is never sent.
-var memberLockedSpecPaths = []string{
-	"Spec.TransitEncryptionEnabled",
-	"Spec.Durability",
 }
 
 // isGlobalDatastoreMember reports whether AWS lists the replication group as a
@@ -146,12 +134,10 @@ func stripDatastoreOwnedInput(
 	input.AutomaticFailoverEnabled = nil
 	input.PrimaryClusterId = nil
 	input.AutoMinorVersionUpgrade = nil
+	// The update template clears TransitEncryptionEnabled and Durability when
+	// unchanged, but not the mode, so it is cleared here.
 	if !delta.DifferentAt("Spec.TransitEncryptionEnabled") {
-		input.TransitEncryptionEnabled = nil
 		input.TransitEncryptionMode = ""
-	}
-	if !delta.DifferentAt("Spec.Durability") {
-		input.Durability = ""
 	}
 }
 
@@ -249,8 +235,8 @@ func staleAfterLeavingDatastore(
 	return ackerr.NewTerminalError(fmt.Errorf(
 		"the replication group is no longer a member of Global Datastore %s, and %s "+
 			"still hold values from before it left; update them to the values AWS "+
-			"reports before any other change is applied",
-		id, strings.Join(stale, ", ")))
+			"reports, or remove the %s annotation; the declared values are then applied",
+		id, strings.Join(stale, ", "), AnnotationGlobalDatastoreMember))
 }
 
 // datastoreMemberAdvisoryReason keys the ACK.Advisory condition that tells

@@ -111,10 +111,9 @@ spec:
                   managed by the GlobalReplicationGroup and the declared value is not
                   applied. After the group leaves the datastore, an update fails with
                   a terminal error naming each such field whose declared value differs
-                  from AWS; set them to the values AWS reports.
-                  Drift on any field can also be ignored with the
-                  services.k8s.aws/ignore-field-drift annotation, which requires the
-                  IgnoreFieldDrift feature gate.
+                  from AWS; set them to the values AWS reports, or remove the
+                  elasticache.services.k8s.aws/global-replication-group-id
+                  annotation; the declared values are then applied.
                 type: boolean
               cacheNodeType:
                 description: |-
@@ -181,10 +180,9 @@ spec:
                   managed by the GlobalReplicationGroup and the declared value is not
                   applied. After the group leaves the datastore, an update fails with
                   a terminal error naming each such field whose declared value differs
-                  from AWS; set them to the values AWS reports.
-                  Drift on any field can also be ignored with the
-                  services.k8s.aws/ignore-field-drift annotation, which requires the
-                  IgnoreFieldDrift feature gate.
+                  from AWS; set them to the values AWS reports, or remove the
+                  elasticache.services.k8s.aws/global-replication-group-id
+                  annotation; the declared values are then applied.
                 type: string
               cacheParameterGroupName:
                 description: |-
@@ -206,13 +204,13 @@ spec:
                   managed by the GlobalReplicationGroup and the declared value is not
                   applied. After the group leaves the datastore, an update fails with
                   a terminal error naming each such field whose declared value differs
-                  from AWS; set them to the values AWS reports.
+                  from AWS; set them to the values AWS reports, or remove the
+                  elasticache.services.k8s.aws/global-replication-group-id
+                  annotation; the declared values are then applied.
                   After leaving, AWS keeps the group on its global-datastore parameter
                   group, while this field can still hold the value late-initialized at
                   create even if the manifest never set it; set it to the group AWS
-                  reports. Drift on any field can also be ignored with the
-                  services.k8s.aws/ignore-field-drift annotation, which requires the
-                  IgnoreFieldDrift feature gate.
+                  reports.
                 type: string
               cacheParameterGroupRef:
                 description: "AWSResourceReferenceWrapper provides a wrapper around
@@ -278,11 +276,6 @@ spec:
                   cluster mode, and other parameters. The resolved setting is reflected in
                   the EffectiveDurability property of the replication group. For more information,
                   see Durability (https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/durability.html).
-
-                  This field cannot be changed while the replication group is a Global
-                  Datastore member: the GlobalReplicationGroup has no API for it and AWS
-                  rejects the change on the member. The error is reported on the resource;
-                  revert the field, or change it after the group leaves the datastore.
                 type: string
               engine:
                 description: |-
@@ -293,10 +286,9 @@ spec:
                   managed by the GlobalReplicationGroup and the declared value is not
                   applied. After the group leaves the datastore, an update fails with
                   a terminal error naming each such field whose declared value differs
-                  from AWS; set them to the values AWS reports.
-                  Drift on any field can also be ignored with the
-                  services.k8s.aws/ignore-field-drift annotation, which requires the
-                  IgnoreFieldDrift feature gate.
+                  from AWS; set them to the values AWS reports, or remove the
+                  elasticache.services.k8s.aws/global-replication-group-id
+                  annotation; the declared values are then applied.
                 type: string
               engineVersion:
                 description: |-
@@ -315,10 +307,9 @@ spec:
                   managed by the GlobalReplicationGroup and the declared value is not
                   applied. After the group leaves the datastore, an update fails with
                   a terminal error naming each such field whose declared value differs
-                  from AWS; set them to the values AWS reports.
-                  Drift on any field can also be ignored with the
-                  services.k8s.aws/ignore-field-drift annotation, which requires the
-                  IgnoreFieldDrift feature gate.
+                  from AWS; set them to the values AWS reports, or remove the
+                  elasticache.services.k8s.aws/global-replication-group-id
+                  annotation; the declared values are then applied.
                 type: string
               globalReplicationGroupID:
                 description: |-
@@ -327,6 +318,14 @@ spec:
                   Used only to create the replication group as a Global Datastore
                   secondary; later edits are ignored, and membership is read from
                   status.globalReplicationGroupInfo.
+                  Once the controller observes the group as a member, it records the
+                  datastore in the elasticache.services.k8s.aws/global-replication-group-id
+                  annotation and uses it to detect that the group has left. Until
+                  then, for example for a primary attached through a
+                  GlobalReplicationGroup, you can set it yourself once that
+                  GlobalReplicationGroup's status.members lists the group, to its
+                  status.globalReplicationGroupID. Set earlier, the controller
+                  removes it.
                 type: string
                 x-kubernetes-validations:
                 - message: Value is immutable once set
@@ -510,10 +509,9 @@ spec:
                   managed by the GlobalReplicationGroup and the declared value is not
                   applied. After the group leaves the datastore, an update fails with
                   a terminal error naming each such field whose declared value differs
-                  from AWS; set them to the values AWS reports.
-                  Drift on any field can also be ignored with the
-                  services.k8s.aws/ignore-field-drift annotation, which requires the
-                  IgnoreFieldDrift feature gate.
+                  from AWS; set them to the values AWS reports, or remove the
+                  elasticache.services.k8s.aws/global-replication-group-id
+                  annotation; the declared values are then applied.
                 format: int64
                 type: integer
               port:
@@ -577,10 +575,9 @@ spec:
                   managed by the GlobalReplicationGroup and the declared value is not
                   applied. After the group leaves the datastore, an update fails with
                   a terminal error naming each such field whose declared value differs
-                  from AWS; set them to the values AWS reports.
-                  Drift on any field can also be ignored with the
-                  services.k8s.aws/ignore-field-drift annotation, which requires the
-                  IgnoreFieldDrift feature gate.
+                  from AWS; set them to the values AWS reports, or remove the
+                  elasticache.services.k8s.aws/global-replication-group-id
+                  annotation; the declared values are then applied.
                 type: string
               replicasPerNodeGroup:
                 description: |-
@@ -725,11 +722,6 @@ spec:
 
                   For HIPAA compliance, you must specify TransitEncryptionEnabled as true,
                   an AuthToken, and a CacheSubnetGroup.
-
-                  This field cannot be changed while the replication group is a Global
-                  Datastore member: the GlobalReplicationGroup has no API for it and AWS
-                  rejects the change on the member. The error is reported on the resource;
-                  revert the field, or change it after the group leaves the datastore.
                 type: boolean
               userGroupIDs:
                 description: The user group to associate with the replication group.
