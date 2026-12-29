@@ -235,7 +235,7 @@ func staleAfterLeavingDatastore(
 	return ackerr.NewTerminalError(fmt.Errorf(
 		"the replication group is no longer a member of Global Datastore %s, and %s "+
 			"still hold values from before it left; update them to the values AWS "+
-			"reports, or remove the %s annotation; the declared values are then applied",
+			"reports, or remove the %s annotation; the declared values are then applied on the next spec change",
 		id, strings.Join(stale, ", "), AnnotationGlobalDatastoreMember))
 }
 

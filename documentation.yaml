@@ -9,7 +9,7 @@ resources:
           a terminal error naming each such field whose declared value differs
           from AWS; set them to the values AWS reports, or remove the
           elasticache.services.k8s.aws/global-replication-group-id
-          annotation; the declared values are then applied.
+          annotation; the declared values are then applied on the next spec change.
       CacheParameterGroupName:
         append: |
           While the replication group is a Global Datastore member, this field is
@@ -18,7 +18,7 @@ resources:
           a terminal error naming each such field whose declared value differs
           from AWS; set them to the values AWS reports, or remove the
           elasticache.services.k8s.aws/global-replication-group-id
-          annotation; the declared values are then applied.
+          annotation; the declared values are then applied on the next spec change.
           After leaving, AWS keeps the group on its global-datastore parameter
           group, while this field can still hold the value late-initialized at
           create even if the manifest never set it; set it to the group AWS

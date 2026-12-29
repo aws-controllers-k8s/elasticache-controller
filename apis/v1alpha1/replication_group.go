@@ -73,7 +73,7 @@ type ReplicationGroupSpec struct {
 	// a terminal error naming each such field whose declared value differs
 	// from AWS; set them to the values AWS reports, or remove the
 	// elasticache.services.k8s.aws/global-replication-group-id
-	// annotation; the declared values are then applied.
+	// annotation; the declared values are then applied on the next spec change.
 	AutomaticFailoverEnabled *bool `json:"automaticFailoverEnabled,omitempty"`
 	// The compute and memory capacity of the nodes in the node group (shard).
 	//
@@ -140,7 +140,7 @@ type ReplicationGroupSpec struct {
 	// a terminal error naming each such field whose declared value differs
 	// from AWS; set them to the values AWS reports, or remove the
 	// elasticache.services.k8s.aws/global-replication-group-id
-	// annotation; the declared values are then applied.
+	// annotation; the declared values are then applied on the next spec change.
 	CacheNodeType *string `json:"cacheNodeType,omitempty"`
 	// The name of the parameter group to associate with this replication group.
 	// If this argument is omitted, the default cache parameter group for the specified
@@ -162,7 +162,7 @@ type ReplicationGroupSpec struct {
 	// a terminal error naming each such field whose declared value differs
 	// from AWS; set them to the values AWS reports, or remove the
 	// elasticache.services.k8s.aws/global-replication-group-id
-	// annotation; the declared values are then applied.
+	// annotation; the declared values are then applied on the next spec change.
 	// After leaving, AWS keeps the group on its global-datastore parameter
 	// group, while this field can still hold the value late-initialized at
 	// create even if the manifest never set it; set it to the group AWS
@@ -200,7 +200,7 @@ type ReplicationGroupSpec struct {
 	// a terminal error naming each such field whose declared value differs
 	// from AWS; set them to the values AWS reports, or remove the
 	// elasticache.services.k8s.aws/global-replication-group-id
-	// annotation; the declared values are then applied.
+	// annotation; the declared values are then applied on the next spec change.
 	Engine *string `json:"engine,omitempty"`
 	// The version number of the cache engine to be used for the clusters in this
 	// replication group. To view the supported cache engine versions, use the DescribeCacheEngineVersions
@@ -219,7 +219,7 @@ type ReplicationGroupSpec struct {
 	// a terminal error naming each such field whose declared value differs
 	// from AWS; set them to the values AWS reports, or remove the
 	// elasticache.services.k8s.aws/global-replication-group-id
-	// annotation; the declared values are then applied.
+	// annotation; the declared values are then applied on the next spec change.
 	EngineVersion *string `json:"engineVersion,omitempty"`
 	// The name of the Global datastore
 	//
@@ -295,7 +295,7 @@ type ReplicationGroupSpec struct {
 	// a terminal error naming each such field whose declared value differs
 	// from AWS; set them to the values AWS reports, or remove the
 	// elasticache.services.k8s.aws/global-replication-group-id
-	// annotation; the declared values are then applied.
+	// annotation; the declared values are then applied on the next spec change.
 	NumNodeGroups *int64 `json:"numNodeGroups,omitempty"`
 	// The port number on which each member of the replication group accepts connections.
 	Port *int64 `json:"port,omitempty"`
@@ -349,7 +349,7 @@ type ReplicationGroupSpec struct {
 	// a terminal error naming each such field whose declared value differs
 	// from AWS; set them to the values AWS reports, or remove the
 	// elasticache.services.k8s.aws/global-replication-group-id
-	// annotation; the declared values are then applied.
+	// annotation; the declared values are then applied on the next spec change.
 	PrimaryClusterID *string `json:"primaryClusterID,omitempty"`
 	// An optional parameter that specifies the number of replica nodes in each
 	// node group (shard). Valid values are 0 to 5.
