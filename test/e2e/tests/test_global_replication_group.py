@@ -512,6 +512,10 @@ SECONDARY_JOIN_WAIT_PERIODS = 60
 SECONDARY_JOIN_PERIOD_LENGTH = 30
 
 
+# Declared in the secondary manifest; AWS replaces it with a global-datastore-* group.
+DECLARED_PARAMETER_GROUP = "default.redis7"
+
+
 def secondary_region() -> str:
     return "us-west-2" if get_region() == "us-east-1" else "us-east-1"
 
@@ -550,6 +554,15 @@ def wait_k8s_members(reference, want: dict) -> bool:
             return True
         sleep(MODIFY_PERIOD_LENGTH)
     return False
+
+
+def member_parameter_group(client, rg_id: str):
+    rg = describe_rg(client, rg_id)
+    if rg is None or not rg.get("MemberClusters"):
+        return None
+    cluster = client.describe_cache_clusters(
+        CacheClusterId=rg["MemberClusters"][0])["CacheClusters"][0]
+    return cluster["CacheParameterGroup"]["CacheParameterGroupName"]
 
 
 def assert_description_edit_applies(reference, client, rg_id: str, description: str):
@@ -628,7 +641,9 @@ class TestGlobalReplicationGroupInvalidPrimary:
 class TestGlobalReplicationGroupSecondary:
     def test_cross_region_secondary(self, primary_replication_group):
         """Join an ACK-managed secondary in another Region, edit both members, then
-        delete the datastore, which disassociates and keeps the secondary."""
+        delete the datastore, which disassociates and keeps the secondary. The kept
+        secondary refuses its stale declared values until the customer removes the
+        annotation and makes a spec change."""
         primary_id = primary_replication_group
         region = secondary_region()
         ec_secondary = boto3.client("elasticache", region_name=region)
@@ -692,6 +707,11 @@ class TestGlobalReplicationGroupSecondary:
                 f"{k8s_members(grg_ref)}"
             )
 
+            annotations = (k8s.get_resource(secondary_ref) or {}).get("metadata", {}).get("annotations") or {}
+            assert annotations.get("elasticache.services.k8s.aws/global-replication-group-id"), (
+                f"secondary CR has no datastore membership annotation before the datastore is deleted: {annotations}"
+            )
+
             # Deleting the datastore disassociates the secondary and keeps it.
             delete_grg(grg_ref)
             grg_ref = None
@@ -700,6 +720,36 @@ class TestGlobalReplicationGroupSecondary:
                 lambda rg: rg["Status"] == "available" and not rg.get("GlobalReplicationGroupInfo", {}).get("GlobalReplicationGroupId"),
                 SECONDARY_JOIN_WAIT_PERIODS, SECONDARY_JOIN_PERIOD_LENGTH,
             ), f"secondary {secondary_id} was not kept as a standalone group"
+
+            # The ref no longer resolves; dropping it is the spec change that makes
+            # the controller reconcile the left group.
+            k8s.patch_custom_resource(secondary_ref, {"spec": {"globalReplicationGroupRef": None}})
+            assert k8s.wait_on_condition(
+                secondary_ref, condition.CONDITION_TYPE_TERMINAL, "True",
+                wait_periods=20, period_length=15,
+            ), "secondary did not go ACK.Terminal for stale datastore-owned values"
+            terminal = k8s.get_resource_condition(secondary_ref, condition.CONDITION_TYPE_TERMINAL)
+            message = (terminal or {}).get("message") or ""
+            assert "no longer a member of Global Datastore" in message, message
+            assert "Spec.CacheParameterGroupName" in message, message
+            assert member_parameter_group(ec_secondary, secondary_id) != DECLARED_PARAMETER_GROUP
+
+            # Annotation edits do not bump generation, so a description edit
+            # triggers the reconcile that applies the declared values.
+            k8s.patch_custom_resource(secondary_ref, {"metadata": {"annotations": {
+                "elasticache.services.k8s.aws/global-replication-group-id": None}}})
+            k8s.patch_custom_resource(secondary_ref, {"spec": {"description": "secondary left"}})
+            assert wait_rg(
+                ec_secondary, secondary_id,
+                lambda rg: rg["Status"] == "available" and rg.get("Description") == "secondary left"
+                and member_parameter_group(ec_secondary, secondary_id) == DECLARED_PARAMETER_GROUP,
+                MODIFY_WAIT_PERIODS, MODIFY_PERIOD_LENGTH,
+            ), "declared values were not applied to the secondary after removing the annotation"
+            assert k8s.wait_on_condition(
+                secondary_ref, condition.CONDITION_TYPE_RESOURCE_SYNCED, "True",
+                wait_periods=MODIFY_WAIT_PERIODS, period_length=MODIFY_PERIOD_LENGTH,
+            ), "secondary did not return to ACK.ResourceSynced=True"
+            assert_condition_not_true(secondary_ref, condition.CONDITION_TYPE_TERMINAL)
         finally:
             # The datastore goes first: AWS refuses to delete a member. Cleanup
             # failures are logged so they never mask the test's own failure.

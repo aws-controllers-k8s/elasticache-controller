@@ -36,8 +36,6 @@ import (
 // that field is handled separately. PrimaryClusterID is here because its
 // difference comes from comparing the declared node with the current primary
 // node, so a failover inside the group produces one without any edit.
-// AutoMinorVersionUpgrade has no GlobalReplicationGroup API either, but AWS
-// changes it when a group joins, so a difference on it is not a user edit.
 var datastoreManagedSpecPaths = []string{
 	"Spec.AutoMinorVersionUpgrade",
 	"Spec.CacheNodeType",
@@ -216,8 +214,7 @@ func staleAfterLeavingDatastore(
 	id := desired.ko.GetAnnotations()[AnnotationGlobalDatastoreMember]
 	stale := []string{}
 	for _, path := range datastoreManagedSpecPaths {
-		// AutoMinorVersionUpgrade is changed by AWS at join and harmless to resend.
-		if path == "Spec.PrimaryClusterID" || path == "Spec.AutoMinorVersionUpgrade" {
+		if path == "Spec.PrimaryClusterID" {
 			continue
 		}
 		if declaredDifference(delta, path) {

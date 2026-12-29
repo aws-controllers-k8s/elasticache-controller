@@ -440,17 +440,22 @@ func TestStaleAfterLeavingDatastore_ShardCount(t *testing.T) {
 	}
 }
 
-func TestStaleAfterLeavingDatastore_IgnoresUndeclaredAndAMVU(t *testing.T) {
+func TestStaleAfterLeavingDatastore_IgnoresUndeclared_FlagsAMVU(t *testing.T) {
 	desired := newMemberTestRG(nil)
 	desired.ko.SetAnnotations(map[string]string{AnnotationGlobalDatastoreMember: "sgaui-grg"})
-	desired.ko.Spec.AutoMinorVersionUpgrade = aws.Bool(true)
 	latest := availableRG(nil, 1)
 
 	delta := ackcompare.NewDelta()
 	delta.Add("Spec.CacheNodeType", desired.ko.Spec.CacheNodeType, aws.String("cache.r6g.xlarge")) // undeclared
-	delta.Add("Spec.AutoMinorVersionUpgrade", desired.ko.Spec.AutoMinorVersionUpgrade, aws.Bool(false))
 	if err := staleAfterLeavingDatastore(desired, latest, delta); err != nil {
-		t.Errorf("undeclared field or AMVU reported as stale: %v", err)
+		t.Errorf("undeclared field reported as stale: %v", err)
+	}
+
+	desired.ko.Spec.AutoMinorVersionUpgrade = aws.Bool(true)
+	delta.Add("Spec.AutoMinorVersionUpgrade", desired.ko.Spec.AutoMinorVersionUpgrade, aws.Bool(false))
+	err := staleAfterLeavingDatastore(desired, latest, delta)
+	if err == nil || !strings.Contains(err.Error(), "Spec.AutoMinorVersionUpgrade") {
+		t.Errorf("err = %v, want a stale error naming Spec.AutoMinorVersionUpgrade", err)
 	}
 }
 

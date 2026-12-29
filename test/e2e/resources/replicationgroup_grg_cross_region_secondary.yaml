@@ -13,3 +13,6 @@ spec:
     from:
       name: $GRG_NAME
   replicasPerNodeGroup: 1
+  # AWS moves members to a global-datastore-* group, so after leaving, this stale
+  # value is guaranteed to differ from what AWS reports.
+  cacheParameterGroupName: default.redis7
