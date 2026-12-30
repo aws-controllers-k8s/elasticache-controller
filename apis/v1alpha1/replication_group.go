@@ -53,6 +53,16 @@ type ReplicationGroupSpec struct {
 	// If you are running Valkey 7.2 and above or Redis OSS engine version 6.0 and
 	// above, set this parameter to yes to opt-in to the next auto minor version
 	// upgrade campaign. This parameter is disabled for previous versions.
+	//
+	// While the replication group is a Global Datastore member, this field is
+	// managed by the GlobalReplicationGroup and the declared value is not
+	// applied. After the group leaves the datastore, an update fails with
+	// a terminal error naming each such field whose declared value differs
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied on the next spec change.
+	// This field can hold the value copied from AWS at create even if the
+	// manifest never set it, and AWS changes it when the group joins.
 	AutoMinorVersionUpgrade *bool `json:"autoMinorVersionUpgrade,omitempty"`
 	// Specifies whether a read-only replica is automatically promoted to read/write
 	// primary if the existing primary fails.
@@ -61,6 +71,14 @@ type ReplicationGroupSpec struct {
 	// mode enabled) replication groups.
 	//
 	// Default: false
+	//
+	// While the replication group is a Global Datastore member, this field is
+	// managed by the GlobalReplicationGroup and the declared value is not
+	// applied. After the group leaves the datastore, an update fails with
+	// a terminal error naming each such field whose declared value differs
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied on the next spec change.
 	AutomaticFailoverEnabled *bool `json:"automaticFailoverEnabled,omitempty"`
 	// The compute and memory capacity of the nodes in the node group (shard).
 	//
@@ -120,6 +138,14 @@ type ReplicationGroupSpec struct {
 	//
 	//    * The configuration variables appendonly and appendfsync are not supported
 	//    on Valkey, or on Redis OSS version 2.8.22 and later.
+	//
+	// While the replication group is a Global Datastore member, this field is
+	// managed by the GlobalReplicationGroup and the declared value is not
+	// applied. After the group leaves the datastore, an update fails with
+	// a terminal error naming each such field whose declared value differs
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied on the next spec change.
 	CacheNodeType *string `json:"cacheNodeType,omitempty"`
 	// The name of the parameter group to associate with this replication group.
 	// If this argument is omitted, the default cache parameter group for the specified
@@ -134,6 +160,18 @@ type ReplicationGroupSpec struct {
 	//
 	//    * To create a Valkey or Redis OSS (cluster mode enabled) replication group,
 	//    use CacheParameterGroupName=default.redis3.2.cluster.on.
+	//
+	// While the replication group is a Global Datastore member, this field is
+	// managed by the GlobalReplicationGroup and the declared value is not
+	// applied. After the group leaves the datastore, an update fails with
+	// a terminal error naming each such field whose declared value differs
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied on the next spec change.
+	// After leaving, AWS keeps the group on its global-datastore parameter
+	// group, while this field can still hold the value late-initialized at
+	// create even if the manifest never set it; set it to the group AWS
+	// reports.
 	CacheParameterGroupName *string                                  `json:"cacheParameterGroupName,omitempty"`
 	CacheParameterGroupRef  *ackv1alpha1.AWSResourceReferenceWrapper `json:"cacheParameterGroupRef,omitempty"`
 	// A list of cache security group names to associate with this replication group.
@@ -160,6 +198,14 @@ type ReplicationGroupSpec struct {
 	Durability *string `json:"durability,omitempty"`
 	// The name of the cache engine to be used for the clusters in this replication
 	// group. The value must be set to valkey or redis.
+	//
+	// While the replication group is a Global Datastore member, this field is
+	// managed by the GlobalReplicationGroup and the declared value is not
+	// applied. After the group leaves the datastore, an update fails with
+	// a terminal error naming each such field whose declared value differs
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied on the next spec change.
 	Engine *string `json:"engine,omitempty"`
 	// The version number of the cache engine to be used for the clusters in this
 	// replication group. To view the supported cache engine versions, use the DescribeCacheEngineVersions
@@ -171,10 +217,34 @@ type ReplicationGroupSpec struct {
 	// version. If you want to use an earlier engine version, you must delete the
 	// existing cluster or replication group and create it anew with the earlier
 	// engine version.
+	//
+	// While the replication group is a Global Datastore member, this field is
+	// managed by the GlobalReplicationGroup and the declared value is not
+	// applied. After the group leaves the datastore, an update fails with
+	// a terminal error naming each such field whose declared value differs
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied on the next spec change.
 	EngineVersion *string `json:"engineVersion,omitempty"`
 	// The name of the Global datastore
+	//
+	// Used only to create the replication group as a Global Datastore
+	// secondary; later edits are ignored, and membership is read from
+	// status.globalReplicationGroupInfo.
+	// Once the controller observes the group as a member, it records the
+	// datastore in the elasticache.services.k8s.aws/global-replication-group-id
+	// annotation and uses it to detect that the group has left. Until
+	// then, for example for a primary attached through a
+	// GlobalReplicationGroup, you can set it yourself once that
+	// GlobalReplicationGroup's status.members lists the group, to its
+	// status.globalReplicationGroupID. Set earlier, the controller
+	// removes it.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="Value is immutable once set"
 	GlobalReplicationGroupID *string `json:"globalReplicationGroupID,omitempty"`
+	// Used only to create the replication group as a Global Datastore
+	// secondary; later edits are ignored, and membership is read from
+	// status.globalReplicationGroupInfo.
+	GlobalReplicationGroupRef *ackv1alpha1.AWSResourceReferenceWrapper `json:"globalReplicationGroupRef,omitempty"`
 	// The network type you choose when creating a replication group, either ipv4
 	// | ipv6. IPv6 is supported for workloads using Valkey 7.2 and above, Redis
 	// OSS engine version 6.2 to 7.1 or Memcached engine version 1.6.6 and above
@@ -205,6 +275,11 @@ type ReplicationGroupSpec struct {
 	// However, it is required when seeding a Valkey or Redis OSS (cluster mode
 	// enabled) cluster from a S3 rdb file. You must configure each node group (shard)
 	// using this parameter because you must specify the slots for each node group.
+	//
+	// While the replication group is a Global Datastore member, its shard
+	// count is managed by the GlobalReplicationGroup. A configuration whose
+	// shard count differs from the group's is not applied, including its
+	// per-shard replica settings.
 	NodeGroupConfiguration []*NodeGroupConfiguration `json:"nodeGroupConfiguration,omitempty"`
 	// The Amazon Resource Name (ARN) of the Amazon Simple Notification Service
 	// (SNS) topic to which notifications are sent.
@@ -218,6 +293,14 @@ type ReplicationGroupSpec struct {
 	// to 1.
 	//
 	// Default: 1
+	//
+	// While the replication group is a Global Datastore member, this field is
+	// managed by the GlobalReplicationGroup and the declared value is not
+	// applied. After the group leaves the datastore, an update fails with
+	// a terminal error naming each such field whose declared value differs
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied on the next spec change.
 	NumNodeGroups *int64 `json:"numNodeGroups,omitempty"`
 	// The port number on which each member of the replication group accepts connections.
 	Port *int64 `json:"port,omitempty"`
@@ -264,6 +347,14 @@ type ReplicationGroupSpec struct {
 	//
 	// This parameter is not required if NumCacheClusters, NumNodeGroups, or ReplicasPerNodeGroup
 	// is specified.
+	//
+	// While the replication group is a Global Datastore member, this field is
+	// managed by the GlobalReplicationGroup and the declared value is not
+	// applied. After the group leaves the datastore, an update fails with
+	// a terminal error naming each such field whose declared value differs
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied on the next spec change.
 	PrimaryClusterID *string `json:"primaryClusterID,omitempty"`
 	// An optional parameter that specifies the number of replica nodes in each
 	// node group (shard). Valid values are 0 to 5.
@@ -381,6 +472,16 @@ type ReplicationGroupStatus struct {
 	// If you are running Valkey 7.2 and above, or Redis OSS engine version 6.0
 	// and above, set this parameter to yes if you want to opt-in to the next auto
 	// minor version upgrade campaign. This parameter is disabled for previous versions.
+	//
+	// While the replication group is a Global Datastore member, this field is
+	// managed by the GlobalReplicationGroup and the declared value is not
+	// applied. After the group leaves the datastore, an update fails with
+	// a terminal error naming each such field whose declared value differs
+	// from AWS; set them to the values AWS reports, or remove the
+	// elasticache.services.k8s.aws/global-replication-group-id
+	// annotation; the declared values are then applied on the next spec change.
+	// This field can hold the value copied from AWS at create even if the
+	// manifest never set it, and AWS changes it when the group joins.
 	// +kubebuilder:validation:Optional
 	AutoMinorVersionUpgrade *bool `json:"autoMinorVersionUpgrade,omitempty"`
 	// Indicates the status of automatic failover for this Valkey or Redis OSS replication

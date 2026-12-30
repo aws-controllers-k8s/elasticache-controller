@@ -158,6 +158,7 @@ func (rm *resourceManager) CustomDescribeReplicationGroupsSetOutput(
 	if err != nil {
 		return nil, err
 	}
+	syncDatastoreMemberAdvisory(ko)
 	return ko, nil
 }
 
@@ -198,6 +199,13 @@ func (rm *resourceManager) CustomModifyReplicationGroupSetOutput(
 	// list is not written back into the spec, which would swap the groups
 	// back on the next reconcile.
 	ko.Spec.UserGroupIDs = r.ko.Spec.UserGroupIDs
+
+	// r's status is copied from latest before an update, so it carries the
+	// membership.
+	if isGlobalDatastoreMember(r) {
+		restoreDatastoreOwnedSpec(r.ko, ko)
+	}
+	syncDatastoreMemberAdvisory(ko)
 
 	rm.setAnnotationsFields(r, ko)
 	return ko, nil
@@ -477,6 +485,27 @@ func (rm *resourceManager) CustomModifyReplicationGroup(
 	latest *resource,
 	delta *ackcompare.Delta,
 ) (*resource, error) {
+	if err := staleAfterLeavingDatastore(desired, latest, delta); err != nil {
+		return nil, err
+	}
+	updated, err := rm.customModifyReplicationGroup(ctx, desired, latest, delta)
+	if err == nil && updated != nil {
+		if isGlobalDatastoreMember(latest) {
+			restoreDatastoreOwnedSpec(desired.ko, updated.ko)
+		}
+		// An update result starts from desired, whose conditions the runtime
+		// cleared, so the advisory is set again here as on the read path.
+		syncDatastoreMemberAdvisory(updated.ko)
+	}
+	return updated, err
+}
+
+func (rm *resourceManager) customModifyReplicationGroup(
+	ctx context.Context,
+	desired *resource,
+	latest *resource,
+	delta *ackcompare.Delta,
+) (*resource, error) {
 
 	latestRGStatus := latest.ko.Status.Status
 
@@ -514,6 +543,11 @@ func (rm *resourceManager) CustomModifyReplicationGroup(
 			requeue.DefaultRequeueAfterDuration)
 	}
 
+	// modifyDelta drops a Global Datastore member's datastore-owned differences,
+	// but the checks below compare desired against latest directly. For a
+	// member, the shard path would act on those stale values, so it is skipped.
+	member := isGlobalDatastoreMember(latest)
+
 	// Handle the asynchronous rollback case for while Scaling down.
 	// This means that we have already attempted to apply the CacheNodeType once and
 	// were not successful hence we will set a terminal condition.
@@ -524,7 +558,7 @@ func (rm *resourceManager) CustomModifyReplicationGroup(
 	}
 
 	// Handle the asynchronous rollback for Resharding.
-	if !nodeGroupRequiresUpdate(desired) && rm.shardConfigurationsDiffer(desired, latest) {
+	if !member && !nodeGroupRequiresUpdate(desired) && rm.shardConfigurationsDiffer(desired, latest) {
 
 		return nil, &smithy.GenericAPIError{Code: "InvalidParameterCombination", Message: "Cannot update NodeGroups, " +
 			"Please refer to Events for more details"}
@@ -546,12 +580,8 @@ func (rm *resourceManager) CustomModifyReplicationGroup(
 	// 3. updateReplicaCount() is invoked Before updateShardConfiguration()
 	//		because both accept availability zones, however the number of
 	//		values depend on replica count.
-	if desired.ko.Spec.AutomaticFailoverEnabled != nil && *desired.ko.Spec.AutomaticFailoverEnabled == false &&
-		delta.DifferentAt("Spec.AutomaticFailoverEnabled") {
-		latestAutomaticFailoverEnabled := latest.ko.Status.AutomaticFailover != nil && *latest.ko.Status.AutomaticFailover == "enabled"
-		if latestAutomaticFailoverEnabled != *desired.ko.Spec.AutomaticFailoverEnabled {
-			return rm.modifyReplicationGroup(ctx, desired, latest, delta)
-		}
+	if disableFailoverFirst(desired, latest) && delta.DifferentAt("Spec.AutomaticFailoverEnabled") {
+		return rm.modifyReplicationGroup(ctx, desired, latest, delta)
 	}
 	if desired.ko.Spec.MultiAZEnabled != nil && *desired.ko.Spec.MultiAZEnabled == false {
 		latestMultiAZEnabled := latest.ko.Status.MultiAZ != nil && *latest.ko.Status.MultiAZ == "enabled"
@@ -582,11 +612,21 @@ func (rm *resourceManager) CustomModifyReplicationGroup(
 	}
 
 	// increase/decrease shards
-	if rm.shardConfigurationsDiffer(desired, latest) {
+	if !member && rm.shardConfigurationsDiffer(desired, latest) {
 		return rm.updateShardConfiguration(ctx, desired, latest)
 	}
 
 	return rm.modifyReplicationGroup(ctx, desired, latest, delta)
+}
+
+// disableFailoverFirst reports whether automatic failover must be turned off
+// before any other change.
+func disableFailoverFirst(desired *resource, latest *resource) bool {
+	if desired.ko.Spec.AutomaticFailoverEnabled == nil || *desired.ko.Spec.AutomaticFailoverEnabled {
+		return false
+	}
+	return latest.ko.Status.AutomaticFailover != nil &&
+		*latest.ko.Status.AutomaticFailover == "enabled"
 }
 
 // modifyReplicationGroup updates replication group
@@ -1464,11 +1504,8 @@ func modifyDelta(
 		delta.Add("Spec.PrimaryClusterID", desired.ko.Spec.PrimaryClusterID, *current)
 	}
 
-	if isGlobalDatastoreSecondary(desired, latest) {
-		for _, path := range globalDatastoreMemberFieldPaths {
-			common.RemoveFromDelta(delta, path)
-		}
-	}
+	// Last, so they also drop the differences added above.
+	dropDatastoreOwnedDifferences(delta, desired, latest)
 }
 
 // logDeliveryRequiresUpdate returns true if a desired log delivery request is
@@ -1641,49 +1678,6 @@ func (rm *resourceManager) updateUserGroupIDsPayload(
 	if len(toRemove) > 0 {
 		input.UserGroupIdsToRemove = toRemove
 	}
-}
-
-// globalDatastoreMemberFieldPaths are the Spec fields that the Global Datastore
-// controls on a secondary replication group, so ModifyReplicationGroup rejects
-// them. Edits to them are ignored while the group is a secondary.
-var globalDatastoreMemberFieldPaths = []string{
-	"Spec.AutoMinorVersionUpgrade",
-	"Spec.AutomaticFailoverEnabled",
-	"Spec.CacheNodeType",
-	"Spec.CacheParameterGroupName",
-	"Spec.Engine",
-	"Spec.EngineVersion",
-}
-
-// isGlobalDatastoreSecondary reports whether the group was created as a secondary
-// (Spec.GlobalReplicationGroupID set) or AWS reports it as one. latest may be nil.
-func isGlobalDatastoreSecondary(desired, latest *resource) bool {
-	if desired != nil && desired.ko.Spec.GlobalReplicationGroupID != nil {
-		return true
-	}
-	if latest == nil {
-		return false
-	}
-	info := latest.ko.Status.GlobalReplicationGroupInfo
-	return info != nil && info.GlobalReplicationGroupMemberRole != nil &&
-		strings.EqualFold(*info.GlobalReplicationGroupMemberRole, "secondary")
-}
-
-// stripGlobalDatastoreMemberFields removes from the update payload the members
-// that the Global Datastore owns on a secondary, whether or not they differ.
-func stripGlobalDatastoreMemberFields(
-	input *svcsdk.ModifyReplicationGroupInput,
-	desired *resource,
-	latest *resource,
-) {
-	if !isGlobalDatastoreSecondary(desired, latest) {
-		return
-	}
-	input.AutoMinorVersionUpgrade = nil
-	input.AutomaticFailoverEnabled = nil
-	input.CacheNodeType = nil
-	input.CacheParameterGroupName = nil
-	input.Engine = nil
 }
 
 // setGlobalReplicationGroupID fills Spec.GlobalReplicationGroupID from the

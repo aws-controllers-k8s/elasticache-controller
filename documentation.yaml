@@ -1,0 +1,76 @@
+resources:
+  ReplicationGroup:
+    fields:
+      CacheNodeType: &datastoreOwned
+        append: |
+          While the replication group is a Global Datastore member, this field is
+          managed by the GlobalReplicationGroup and the declared value is not
+          applied. After the group leaves the datastore, an update fails with
+          a terminal error naming each such field whose declared value differs
+          from AWS; set them to the values AWS reports, or remove the
+          elasticache.services.k8s.aws/global-replication-group-id
+          annotation; the declared values are then applied on the next spec change.
+      CacheParameterGroupName:
+        append: |
+          While the replication group is a Global Datastore member, this field is
+          managed by the GlobalReplicationGroup and the declared value is not
+          applied. After the group leaves the datastore, an update fails with
+          a terminal error naming each such field whose declared value differs
+          from AWS; set them to the values AWS reports, or remove the
+          elasticache.services.k8s.aws/global-replication-group-id
+          annotation; the declared values are then applied on the next spec change.
+          After leaving, AWS keeps the group on its global-datastore parameter
+          group, while this field can still hold the value late-initialized at
+          create even if the manifest never set it; set it to the group AWS
+          reports.
+      Engine: *datastoreOwned
+      EngineVersion: *datastoreOwned
+      AutomaticFailoverEnabled: *datastoreOwned
+      AutoMinorVersionUpgrade:
+        append: |
+          While the replication group is a Global Datastore member, this field is
+          managed by the GlobalReplicationGroup and the declared value is not
+          applied. After the group leaves the datastore, an update fails with
+          a terminal error naming each such field whose declared value differs
+          from AWS; set them to the values AWS reports, or remove the
+          elasticache.services.k8s.aws/global-replication-group-id
+          annotation; the declared values are then applied on the next spec change.
+          This field can hold the value copied from AWS at create even if the
+          manifest never set it, and AWS changes it when the group joins.
+      NumNodeGroups: *datastoreOwned
+      PrimaryClusterID: *datastoreOwned
+      NodeGroupConfiguration:
+        append: |
+          While the replication group is a Global Datastore member, its shard
+          count is managed by the GlobalReplicationGroup. A configuration whose
+          shard count differs from the group's is not applied, including its
+          per-shard replica settings.
+      GlobalReplicationGroupID:
+        append: |
+          Used only to create the replication group as a Global Datastore
+          secondary; later edits are ignored, and membership is read from
+          status.globalReplicationGroupInfo.
+          Once the controller observes the group as a member, it records the
+          datastore in the elasticache.services.k8s.aws/global-replication-group-id
+          annotation and uses it to detect that the group has left. Until
+          then, for example for a primary attached through a
+          GlobalReplicationGroup, you can set it yourself once that
+          GlobalReplicationGroup's status.members lists the group, to its
+          status.globalReplicationGroupID. Set earlier, the controller
+          removes it.
+      GlobalReplicationGroupRef:
+        append: |
+          Used only to create the replication group as a Global Datastore
+          secondary; later edits are ignored, and membership is read from
+          status.globalReplicationGroupInfo.
+  GlobalReplicationGroup:
+    fields:
+      PrimaryReplicationGroupID: &createOnly
+        append: |
+          Used only to create the Global Datastore, so after a failover it
+          still names the original primary; an adopted datastore records the primary at adoption time.
+          status.members and the PRIMARY column show the current primary.
+          To cover the primary before the controller next reconciles it, see the
+          elasticache.services.k8s.aws/global-replication-group-id annotation on
+          ReplicationGroup globalReplicationGroupID.
+      PrimaryReplicationGroupRef: *createOnly

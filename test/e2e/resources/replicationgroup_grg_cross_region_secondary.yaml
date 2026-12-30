@@ -1,0 +1,18 @@
+# A Global Datastore secondary in another Region. Engine, version, node type, shard
+# count and failover are inherited from the datastore, so the manifest omits them.
+apiVersion: elasticache.services.k8s.aws/v1alpha1
+kind: ReplicationGroup
+metadata:
+  name: $RG_ID
+  annotations:
+    services.k8s.aws/region: $REGION
+spec:
+  description: global datastore secondary
+  replicationGroupID: $RG_ID
+  globalReplicationGroupRef:
+    from:
+      name: $GRG_NAME
+  replicasPerNodeGroup: 1
+  # AWS moves members to a global-datastore-* group, so after leaving, this stale
+  # value is guaranteed to differ from what AWS reports.
+  cacheParameterGroupName: default.redis7

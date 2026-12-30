@@ -1188,6 +1188,7 @@ func (rm *resourceManager) sdkUpdate(
 	if err != nil {
 		return nil, err
 	}
+	stripDatastoreOwnedInput(input, latest, delta)
 	if !delta.DifferentAt("Spec.LogDeliveryConfigurations") {
 		input.LogDeliveryConfigurations = nil
 	}
@@ -1198,7 +1199,6 @@ func (rm *resourceManager) sdkUpdate(
 		input.Durability = ""
 	}
 	rm.updateUserGroupIDsPayload(input, desired, latest, delta)
-	stripGlobalDatastoreMemberFields(input, desired, latest)
 
 	var resp *svcsdk.ModifyReplicationGroupOutput
 	_ = resp
